@@ -10,9 +10,12 @@ public class User
 
     public bool IsActive { get; set; } = true;
     public bool IsEmailVerified { get; set; } = false;
+    public string GlobalRole { get; set; } = "USER";
+    public DateTime? SuspendedUntil { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
+    public DateTime? LastSeenAtUtc { get; set; }
 
     public UserProfile? Profile { get; set; }
 

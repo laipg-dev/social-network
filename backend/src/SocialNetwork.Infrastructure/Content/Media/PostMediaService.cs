@@ -8,6 +8,8 @@ using SocialNetwork.Infrastructure.Persistence;
 using SocialNetwork.Application.Content.Posts.Interfaces;
 using SocialNetwork.Application.Content.Posts.Requests;
 using SocialNetwork.Application.Content.Posts.Responses;
+using SocialNetwork.Application.Content.Communities.Interfaces;
+using SocialNetwork.Domain.Communities.Enums;
 using Microsoft.Extensions.Logging;
 
 namespace SocialNetwork.Infrastructure.Content.Media;
@@ -17,7 +19,8 @@ public sealed class PostMediaService(
     IStorageService fileStorage,
     IPostAccessService postAccess,
     IPostService postService,
-    ILogger<PostMediaService> logger) : IPostMediaService
+    ILogger<PostMediaService> logger,
+    ICommunityAuthorization? communityAuthorization = null) : IPostMediaService
 {
     private const long MaxFileSize = 10 * 1024 * 1024;
     private const int MaxFilesPerPost = 5;
@@ -73,17 +76,24 @@ public sealed class PostMediaService(
         await ValidateImageAsync(file, cancellationToken);
 
         var post = await dbContext.Posts
-            .SingleOrDefaultAsync(item => item.Id == postId && item.Status == "ACTIVE", cancellationToken)
+            .SingleOrDefaultAsync(item => item.Id == postId && item.Status == "ACTIVE" && item.QuarantinedAt == null, cancellationToken)
             ?? throw new NotFoundException("Post", postId);
         EnsureAuthor(post, authorId);
-
-        var position = await dbContext.PostMedia
-            .Where(media => media.PostId == postId)
-            .Select(media => (int?)media.Position)
-            .MaxAsync(cancellationToken) ?? -1;
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        if (post.CommunityId is Guid communityId)
+        {
+            await CommunityTransactionLock.AcquireAsync(dbContext, communityId, cancellationToken);
+            var access = await (communityAuthorization ?? throw new InvalidOperationException("Community authorization is required for community media operations."))
+                .GetAccessAsync(communityId, authorId, cancellationToken);
+            if (access.IsBanned || !access.IsMember) throw new ForbiddenException("Only active, non-banned community members can modify community post media.");
+            post = await dbContext.Posts.SingleOrDefaultAsync(item => item.Id == postId && item.Status == "ACTIVE" && item.QuarantinedAt == null, cancellationToken)
+                ?? throw new NotFoundException("Post", postId);
+            EnsureAuthor(post, authorId);
+        }
+        var position = await dbContext.PostMedia.Where(media => media.PostId == postId)
+            .Select(media => (int?)media.Position).MaxAsync(cancellationToken) ?? -1;
         if (position + 1 >= MaxFilesPerPost)
             throw new ValidationException(new Dictionary<string, string[]> { ["images"] = [$"A post can contain at most {MaxFilesPerPost} images."] });
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         StoredFile? storedFile = null;
         var media = new PostMedia
         {
@@ -153,35 +163,74 @@ public sealed class PostMediaService(
         Guid authorId,
         CancellationToken cancellationToken)
     {
-        var media = await dbContext.PostMedia
-            .Include(item => item.Post)
+        var communityId = await dbContext.Posts.Where(x => x.Id == postId).Select(x => x.CommunityId).SingleOrDefaultAsync(cancellationToken);
+        if (communityId is Guid community)
+        {
+            await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+            await CommunityTransactionLock.AcquireAsync(dbContext, community, cancellationToken);
+            var access = await (communityAuthorization ?? throw new InvalidOperationException("Community authorization is required for community media operations."))
+                .GetAccessAsync(community, authorId, cancellationToken);
+            if (access.IsBanned || !access.IsMember) throw new ForbiddenException("Only active, non-banned community members can modify community post media.");
+            var media = await dbContext.PostMedia.Include(item => item.Post)
+                .SingleOrDefaultAsync(item => item.Id == mediaId && item.PostId == postId && item.Post.Status == "ACTIVE" && item.Post.QuarantinedAt == null, cancellationToken)
+                ?? throw new NotFoundException("Post media", mediaId);
+            EnsureAuthor(media.Post, authorId);
+            await DeleteStorageAndRowAsync(media, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+        var personalMedia = await dbContext.PostMedia.Include(item => item.Post)
             .SingleOrDefaultAsync(item => item.Id == mediaId && item.PostId == postId, cancellationToken)
             ?? throw new NotFoundException("Post media", mediaId);
-        EnsureAuthor(media.Post, authorId);
-
-        if (!string.IsNullOrWhiteSpace(media.StorageKey))
-        {
-            try { await fileStorage.DeleteAsync(media.StorageKey, cancellationToken); }
-            catch (Exception ex) { logger.LogError(ex, "Storage deletion failed for media {MediaId} ({StorageKey})", mediaId, media.StorageKey); throw; }
-        }
-        dbContext.PostMedia.Remove(media);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        EnsureAuthor(personalMedia.Post, authorId);
+        await DeleteStorageAndRowAsync(personalMedia, cancellationToken);
     }
 
     public async Task DeleteForPostAsync(Guid postId, Guid authorId, CancellationToken cancellationToken)
     {
+        var communityId = await dbContext.Posts.Where(x => x.Id == postId).Select(x => x.CommunityId).SingleOrDefaultAsync(cancellationToken);
+        if (communityId is Guid community)
+        {
+            await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+            await CommunityTransactionLock.AcquireAsync(dbContext, community, cancellationToken);
+            var access = await (communityAuthorization ?? throw new InvalidOperationException("Community authorization is required for community media operations."))
+                .GetAccessAsync(community, authorId, cancellationToken);
+            if (access.IsBanned || !access.IsMember) throw new ForbiddenException("Only active, non-banned community members can modify community post media.");
+            var communityPost = await dbContext.Posts.Include(x => x.Media).SingleOrDefaultAsync(x => x.Id == postId, cancellationToken)
+                ?? throw new NotFoundException("Post", postId);
+            EnsureAuthor(communityPost, authorId);
+            await DeletePostMediaRowsAsync(communityPost, postId, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
         var post = await dbContext.Posts.Include(x => x.Media).SingleOrDefaultAsync(x => x.Id == postId, cancellationToken)
             ?? throw new NotFoundException("Post", postId);
         EnsureAuthor(post, authorId);
+        await DeletePostMediaRowsAsync(post, postId, cancellationToken);
+    }
+
+    private async Task DeleteStorageAndRowAsync(PostMedia media, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(media.StorageKey))
+        {
+            try { await fileStorage.DeleteAsync(media.StorageKey, ct); }
+            catch (Exception ex) { logger.LogError(ex, "Storage deletion failed for media {MediaId} ({StorageKey})", media.Id, media.StorageKey); throw; }
+        }
+        dbContext.PostMedia.Remove(media);
+        await dbContext.SaveChangesAsync(ct);
+    }
+
+    private async Task DeletePostMediaRowsAsync(Post post, Guid postId, CancellationToken ct)
+    {
         if (post.Status != "DELETED") throw new BusinessRuleException("Media cleanup is available only after the post has been deleted.");
         foreach (var media in post.Media)
         {
             if (string.IsNullOrWhiteSpace(media.StorageKey)) continue;
-            try { await fileStorage.DeleteAsync(media.StorageKey, cancellationToken); }
+            try { await fileStorage.DeleteAsync(media.StorageKey, ct); }
             catch (Exception ex) { logger.LogError(ex, "Storage cleanup failed for deleted post {PostId}, media {MediaId} ({StorageKey})", postId, media.Id, media.StorageKey); throw; }
         }
         dbContext.PostMedia.RemoveRange(post.Media);
-        try { await dbContext.SaveChangesAsync(cancellationToken); }
+        try { await dbContext.SaveChangesAsync(ct); }
         catch (Exception ex) { logger.LogError(ex, "Media metadata cleanup failed for deleted post {PostId}; retry deletion to reconcile", postId); throw; }
     }
 

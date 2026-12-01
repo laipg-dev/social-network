@@ -17,6 +17,7 @@ public class RoomMessage
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
     public DateTime? DeletedAt { get; set; }
+    public DateTime? QuarantinedAt { get; set; }
 
     public Room Room { get; set; } = null!;
     public User Sender { get; set; } = null!;
@@ -28,4 +29,5 @@ public class RoomMessage
 
     public ICollection<RoomMessageAttachment> Attachments { get; set; }
         = new List<RoomMessageAttachment>();
+    public ICollection<RoomMessageReaction> Reactions { get; set; } = new List<RoomMessageReaction>();
 }

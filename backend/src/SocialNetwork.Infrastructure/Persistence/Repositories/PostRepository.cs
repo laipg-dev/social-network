@@ -24,6 +24,18 @@ public class PostRepository : IPostRepository
                 .ThenInclude(author => author.Profile)
             .FirstOrDefaultAsync(post => post.Id == id, cancellationToken);
     }
+    public Task<Post?> GetVisibleByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+        _dbContext.Posts.Include(post => post.Author).ThenInclude(author => author.Profile)
+            .SingleOrDefaultAsync(post => post.Id == id && post.Status == "ACTIVE" && post.QuarantinedAt == null, cancellationToken);
+
+    public async Task ExecuteCommunityTransactionAsync(Guid communityId, Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
+    {
+        var ownsTransaction = _dbContext.Database.CurrentTransaction is null;
+        await using var transaction = ownsTransaction ? await _dbContext.Database.BeginTransactionAsync(cancellationToken) : null;
+        await CommunityTransactionLock.AcquireAsync(_dbContext, communityId, cancellationToken);
+        await operation(cancellationToken);
+        if (ownsTransaction) await transaction!.CommitAsync(cancellationToken);
+    }
     public async Task AddAsync(Post post, CancellationToken cancellationToken)
     {
         await _dbContext.Posts.AddAsync(post, cancellationToken);

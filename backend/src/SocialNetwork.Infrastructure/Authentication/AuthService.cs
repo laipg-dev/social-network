@@ -78,6 +78,8 @@ public sealed class AuthService(
             throw new UnauthorizedException(
                 "This account is inactive. Please contact support.",
                 "AUTH_ACCOUNT_INACTIVE");
+        if (user.SuspendedUntil is DateTime suspendedUntil && suspendedUntil > DateTime.UtcNow)
+            throw new UnauthorizedException("This account is temporarily suspended.", "AUTH_ACCOUNT_SUSPENDED");
 
         if (!user.IsEmailVerified)
             throw new UnauthorizedException(
@@ -101,13 +103,15 @@ public sealed class AuthService(
 
         if (stored is null || stored.RevokedAt is not null || stored.ExpiresAt <= DateTime.UtcNow)
             throw new UnauthorizedException("Refresh token is invalid or expired.");
+        if (!stored.User.IsActive || stored.User.SuspendedUntil is DateTime until && until > DateTime.UtcNow)
+            throw new UnauthorizedException("This account is inactive or temporarily suspended.", "AUTH_ACCOUNT_INACTIVE");
 
         stored.RevokedAt = DateTime.UtcNow;
         var replacement = await CreateRefreshTokenAsync(stored.User, ipAddress, userAgent, cancellationToken);
         return CreateResponse(stored.User, replacement);
     }
 
-    public async Task LogoutAsync(string refreshToken, CancellationToken cancellationToken)
+    public async Task<Guid?> LogoutAsync(string refreshToken, CancellationToken cancellationToken)
     {
         var stored = await dbContext.RefreshTokens
             .SingleOrDefaultAsync(token => token.Token == HashToken(refreshToken), cancellationToken);
@@ -116,6 +120,7 @@ public sealed class AuthService(
             stored.RevokedAt = DateTime.UtcNow;
             await dbContext.SaveChangesAsync(cancellationToken);
         }
+        return stored?.UserId;
     }
 
     public async Task<ActionTokenResponse> RequestEmailVerificationAsync(
@@ -178,7 +183,7 @@ public sealed class AuthService(
             environment.IsDevelopment() ? token : null);
     }
 
-    public async Task ResetPasswordAsync(
+    public async Task<Guid> ResetPasswordAsync(
         string token, string password, CancellationToken cancellationToken)
     {
         var reset = await dbContext.PasswordResets
@@ -194,6 +199,7 @@ public sealed class AuthService(
             .Where(item => item.UserId == reset.UserId && item.RevokedAt == null)
             .ExecuteUpdateAsync(update => update.SetProperty(item => item.RevokedAt, DateTime.UtcNow), cancellationToken);
         await dbContext.SaveChangesAsync(cancellationToken);
+        return reset.UserId;
     }
 
     public async Task ChangePasswordAsync(Guid userId, string currentPassword, string newPassword, CancellationToken cancellationToken)
@@ -229,7 +235,7 @@ public sealed class AuthService(
 
     private AuthResponse CreateResponse(User user, string refreshToken) =>
         new(
-            tokenGenerator.GenerateAccessToken(user.Id, user.Email, user.Username),
+            tokenGenerator.GenerateAccessToken(user.Id, user.Email, user.Username, user.GlobalRole),
             user.Id,
             user.Email,
             user.Username,

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using SocialNetwork.Application.Common.Interfaces;
+using SocialNetwork.Application.Common.Realtime;
 using SocialNetwork.Application.Content.Communities.Interfaces;
 using SocialNetwork.Application.Content.Communities.Requests;
 
@@ -11,13 +12,16 @@ public class RoomMembersController : ControllerBase
 {
     private readonly IRoomMemberService _roomMemberService;
     private readonly ICurrentUser _currentUser;
+    private readonly IRealtimeAccessRevoker _realtimeRevoker;
 
     public RoomMembersController(
         IRoomMemberService roomMemberService,
-        ICurrentUser currentUser)
+        ICurrentUser currentUser,
+        IRealtimeAccessRevoker realtimeRevoker)
     {
         _roomMemberService = roomMemberService;
         _currentUser = currentUser;
+        _realtimeRevoker = realtimeRevoker;
     }
 
     [HttpGet]
@@ -65,6 +69,7 @@ public class RoomMembersController : ControllerBase
             roomId,
             userId,
             cancellationToken);
+        await _realtimeRevoker.RevokeUserResourceAsync(userId, "ROOM", roomId, cancellationToken);
 
         return NoContent();
     }

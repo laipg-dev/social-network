@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using SocialNetwork.Application.Common.Interfaces;
+using SocialNetwork.Application.Common.Realtime;
 using SocialNetwork.Application.Content.Communities.Interfaces;
 using SocialNetwork.Application.Content.Communities.Requests;
 
@@ -11,13 +12,16 @@ public class RoomsController : ControllerBase
 {
     private readonly IRoomService _roomService;
     private readonly ICurrentUser _currentUser;
+    private readonly IRealtimeAccessRevoker _realtimeRevoker;
 
     public RoomsController(
         IRoomService roomService,
-        ICurrentUser currentUser)
+        ICurrentUser currentUser,
+        IRealtimeAccessRevoker realtimeRevoker)
     {
         _roomService = roomService;
         _currentUser = currentUser;
+        _realtimeRevoker = realtimeRevoker;
     }
 
     [HttpGet]
@@ -79,6 +83,9 @@ public class RoomsController : ControllerBase
             roomId,
             request,
             cancellationToken);
+        // Visibility or room state can invalidate existing subscriptions; clients must
+        // resubscribe through the G1 authorization path after the update.
+        await _realtimeRevoker.RevokeResourceAsync("ROOM", roomId, cancellationToken);
 
         return Ok(result);
     }
@@ -96,6 +103,8 @@ public class RoomsController : ControllerBase
             roomId,
             request,
             cancellationToken);
+        if (!string.Equals(result.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+            await _realtimeRevoker.RevokeResourceAsync("ROOM", roomId, cancellationToken);
 
         return Ok(result);
     }
@@ -111,6 +120,7 @@ public class RoomsController : ControllerBase
             communityId,
             roomId,
             cancellationToken);
+        await _realtimeRevoker.RevokeResourceAsync("ROOM", roomId, cancellationToken);
 
         return NoContent();
     }

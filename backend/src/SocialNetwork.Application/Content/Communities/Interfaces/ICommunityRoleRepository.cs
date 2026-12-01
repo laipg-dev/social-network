@@ -45,16 +45,25 @@ public interface ICommunityRoleRepository
 
     Task SetDefaultAsync(
         CommunityRole role,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 
     Task ReplacePermissionsAsync(
         CommunityRole role,
         IReadOnlyCollection<Guid> permissionIds,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 
     Task ReassignMembersAsync(
         Guid communityId,
         Guid fromRoleId,
         Guid toRoleId,
+        CancellationToken cancellationToken = default);
+
+    Task DeleteWithReassignmentAsync(
+        Guid communityId,
+        Guid roleId,
+        Guid? reassignToRoleId,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 }

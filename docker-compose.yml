@@ -26,5 +26,17 @@ services:
     depends_on:
       - postgres
 
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: social-network-livekit
+    restart: unless-stopped
+    command: ["--dev", "--bind", "0.0.0.0"]
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+    environment:
+      LIVEKIT_KEYS: "${LiveKit__ApiKey:-devkey}: ${LiveKit__ApiSecret:-replace-with-a-long-random-secret}"
+
 volumes:
   postgres_data:

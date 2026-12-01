@@ -107,6 +107,7 @@ public class RoomMemberService : IRoomMemberService
                 UserId = request.UserId,
                 JoinedAt = DateTime.UtcNow
             },
+            currentUserId,
             cancellationToken);
 
         var created = await _roomMemberRepository.GetAsync(
@@ -154,6 +155,7 @@ public class RoomMemberService : IRoomMemberService
 
         await _roomMemberRepository.RemoveAsync(
             member,
+            currentUserId,
             cancellationToken);
     }
 

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using SocialNetwork.Application.Common.Interfaces;
+using SocialNetwork.Application.Common.Realtime;
 using SocialNetwork.Application.Content.Communities.Interfaces;
 using SocialNetwork.Application.Content.Communities.Requests;
 
@@ -11,13 +12,16 @@ public class CommunityRolesController : ControllerBase
 {
     private readonly ICommunityRoleService _roleService;
     private readonly ICurrentUser _currentUser;
+    private readonly IRealtimeAccessRevoker _realtimeRevoker;
 
     public CommunityRolesController(
         ICommunityRoleService roleService,
-        ICurrentUser currentUser)
+        ICurrentUser currentUser,
+        IRealtimeAccessRevoker realtimeRevoker)
     {
         _roleService = roleService;
         _currentUser = currentUser;
+        _realtimeRevoker = realtimeRevoker;
     }
 
     [HttpGet]
@@ -79,6 +83,7 @@ public class CommunityRolesController : ControllerBase
             roleId,
             request,
             cancellationToken);
+        await _realtimeRevoker.RevokeResourceAsync("COMMUNITY", communityId, cancellationToken);
 
         return Ok(result);
     }
@@ -96,6 +101,7 @@ public class CommunityRolesController : ControllerBase
             roleId,
             reassignToRoleId,
             cancellationToken);
+        await _realtimeRevoker.RevokeResourceAsync("COMMUNITY", communityId, cancellationToken);
 
         return NoContent();
     }
@@ -158,6 +164,7 @@ public class CommunityRolesController : ControllerBase
             roleId,
             request,
             cancellationToken);
+        await _realtimeRevoker.RevokeResourceAsync("COMMUNITY", communityId, cancellationToken);
 
         return Ok(result);
     }

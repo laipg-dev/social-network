@@ -11,5 +11,7 @@ public class ConversationConfiguration : IEntityTypeConfiguration<Conversation>
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Type).HasMaxLength(20).IsRequired();
         builder.Property(x => x.Name).HasMaxLength(100);
+        builder.Property(x => x.DirectPairKey).HasMaxLength(73);
+        builder.HasIndex(x => x.DirectPairKey).IsUnique();
     }
 }

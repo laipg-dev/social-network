@@ -6,6 +6,7 @@ using SocialNetwork.Application.Common.Interfaces;
 using SocialNetwork.Api.Authentication;
 using SocialNetwork.Infrastructure.Authentication;
 using SocialNetwork.Api.Common.Errors;
+using SocialNetwork.Api.Authorization;
 namespace SocialNetwork.Api.Extensions;
 public static class AuthenticationExtensions {
  public static IServiceCollection AddJwtAuthentication(this IServiceCollection services,IConfiguration configuration) {
@@ -15,7 +16,7 @@ public static class AuthenticationExtensions {
   services.Configure<JwtOptions>(section);
   services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options=>{
    options.MapInboundClaims=false;
-   options.TokenValidationParameters=new TokenValidationParameters { ValidateIssuer=true,ValidIssuer=jwt.Issuer,ValidateAudience=true,ValidAudience=jwt.Audience,ValidateLifetime=true,ValidateIssuerSigningKey=true,IssuerSigningKey=new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.Secret)),ClockSkew=TimeSpan.Zero,NameClaimType="username" };
+   options.TokenValidationParameters=new TokenValidationParameters { ValidateIssuer=true,ValidIssuer=jwt.Issuer,ValidateAudience=true,ValidAudience=jwt.Audience,ValidateLifetime=true,ValidateIssuerSigningKey=true,IssuerSigningKey=new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.Secret)),ClockSkew=TimeSpan.Zero,NameClaimType="username",RoleClaimType="role" };
     options.Events = new JwtBearerEvents
 {
 
@@ -25,6 +26,20 @@ public static class AuthenticationExtensions {
             .CreateLogger("JwtAuthentication");
         logger.LogWarning("JWT authentication failed ({FailureType}); TraceId: {TraceId}",
             context.Exception.GetType().Name, context.HttpContext.TraceIdentifier);
+        return Task.CompletedTask;
+    },
+
+    OnTokenValidated = context =>
+    {
+        var expires = context.SecurityToken.ValidTo;
+        if (expires == DateTime.MinValue)
+        {
+            context.Fail("The access token has no expiration.");
+        }
+        else
+        {
+            context.Properties.ExpiresUtc = new DateTimeOffset(DateTime.SpecifyKind(expires, DateTimeKind.Utc));
+        }
         return Task.CompletedTask;
     },
 
@@ -85,7 +100,8 @@ public static class AuthenticationExtensions {
     }
 };
   });
-  services.AddAuthorization(options=>{ options.FallbackPolicy=new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build(); });
+  services.AddAuthorization(options=>{ options.FallbackPolicy=new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build(); options.AddPolicy("Moderation", p=>p.RequireAuthenticatedUser().AddRequirements(new GlobalRoleRequirement("MODERATOR"))); options.AddPolicy("GlobalAdmin", p=>p.RequireAuthenticatedUser().AddRequirements(new GlobalRoleRequirement("ADMIN"))); });
+  services.AddScoped<IAuthorizationHandler, GlobalRoleHandler>();
   services.AddHttpContextAccessor();
   services.AddScoped<ICurrentUser,CurrentUser>();
   services.AddScoped<IJwtTokenGenerator, JwtTokenGenerator>();

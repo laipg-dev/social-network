@@ -8,10 +8,11 @@ using SocialNetwork.Infrastructure.Persistence;
 using SocialNetwork.Application.Content.Posts.Interfaces;
 using SocialNetwork.Application.Common.Responses;
 using SocialNetwork.Application.Identity.SocialGraph;
+using SocialNetwork.Application.Notifications;
 
 namespace SocialNetwork.Infrastructure.Content.Reactions;
 
-public sealed class PostReactionService(AppDbContext dbContext, IPostAccessService postAccess) : IPostReactionService
+public sealed class PostReactionService(AppDbContext dbContext, IPostAccessService postAccess, INotificationService? notifications = null) : IPostReactionService
 {
     private static readonly HashSet<string> SupportedTypes =
         new(StringComparer.OrdinalIgnoreCase) { "LIKE", "LOVE", "HAHA", "WOW", "SAD", "ANGRY" };
@@ -30,26 +31,21 @@ public sealed class PostReactionService(AppDbContext dbContext, IPostAccessServi
             });
 
         await postAccess.EnsureCanViewAsync(postId,userId,cancellationToken);
-
-        var reaction = await dbContext.PostReactions
-            .SingleOrDefaultAsync(item => item.PostId == postId && item.UserId == userId, cancellationToken);
-
-        if (reaction is null)
+        var communityId = await dbContext.Posts.Where(x => x.Id == postId).Select(x => x.CommunityId).SingleAsync(cancellationToken);
+        await ExecuteCommunityLockedAsync(communityId, async token =>
         {
-            dbContext.PostReactions.Add(new PostReaction
+            await postAccess.EnsureCanViewAsync(postId, userId, token);
+            var reaction = await dbContext.PostReactions.SingleOrDefaultAsync(item => item.PostId == postId && item.UserId == userId, token);
+            if (reaction is null)
             {
-                PostId = postId,
-                UserId = userId,
-                Type = type
-            });
-        }
-        else
-        {
-            reaction.Type = type;
-            reaction.CreatedAt = DateTime.UtcNow;
-        }
-
-        await dbContext.SaveChangesAsync(cancellationToken);
+                dbContext.PostReactions.Add(new PostReaction { PostId = postId, UserId = userId, Type = type });
+                var ownerId = await dbContext.Posts.Where(x => x.Id == postId).Select(x => x.AuthorId).SingleAsync(token);
+                if (notifications is not null) await notifications.QueueAsync(ownerId, userId, "POST_REACTION", "Someone reacted to your post", null,
+                    "POST", postId, $"post-reaction:{postId}:{userId}", token);
+            }
+            else { reaction.Type = type; reaction.CreatedAt = DateTime.UtcNow; reaction.QuarantinedAt = null; }
+            await dbContext.SaveChangesAsync(token);
+        }, cancellationToken);
         return await BuildResponseAsync(postId, userId, cancellationToken);
     }
 
@@ -59,14 +55,13 @@ public sealed class PostReactionService(AppDbContext dbContext, IPostAccessServi
         CancellationToken cancellationToken)
     {
         await postAccess.EnsureCanViewAsync(postId,userId,cancellationToken);
-
-        var reaction = await dbContext.PostReactions
-            .SingleOrDefaultAsync(item => item.PostId == postId && item.UserId == userId, cancellationToken);
-        if (reaction is not null)
+        var communityId = await dbContext.Posts.Where(x => x.Id == postId).Select(x => x.CommunityId).SingleAsync(cancellationToken);
+        await ExecuteCommunityLockedAsync(communityId, async token =>
         {
-            dbContext.PostReactions.Remove(reaction);
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
+            await postAccess.EnsureCanViewAsync(postId, userId, token);
+            var reaction = await dbContext.PostReactions.SingleOrDefaultAsync(item => item.PostId == postId && item.UserId == userId, token);
+            if (reaction is not null) { dbContext.PostReactions.Remove(reaction); await dbContext.SaveChangesAsync(token); }
+        }, cancellationToken);
 
         return await BuildResponseAsync(postId, userId, cancellationToken);
     }
@@ -83,7 +78,7 @@ public sealed class PostReactionService(AppDbContext dbContext, IPostAccessServi
     public async Task<PagedResponse<PublicUserResponse>> GetUsersAsync(Guid postId,Guid? viewerId,int page,int pageSize,CancellationToken ct)
     {
         await postAccess.EnsureCanViewAsync(postId,viewerId,ct);page=Math.Max(1,page);pageSize=Math.Clamp(pageSize,1,100);
-        var q=dbContext.PostReactions.AsNoTracking().Where(x=>x.PostId==postId
+        var q=dbContext.PostReactions.AsNoTracking().Where(x=>x.PostId==postId && x.QuarantinedAt == null
             && !dbContext.CommunityBans.Any(b=>b.CommunityId==x.Post.CommunityId&&b.UserId==x.UserId&&b.CreatedAt>=x.CreatedAt)).Include(x=>x.User).ThenInclude(x=>x.Profile).OrderBy(x=>x.User.Username);
         var count=await q.CountAsync(ct);var users=await q.Skip((page-1)*pageSize).Take(pageSize).Select(x=>x.User).ToListAsync(ct);
         return new(){Items=users.Select(x=>new PublicUserResponse(x.Id,x.Username,x.Profile?.DisplayName,x.Profile?.Bio,x.Profile?.AvatarUrl,x.CreatedAt)).ToArray(),Page=page,PageSize=pageSize,TotalCount=count};
@@ -97,6 +92,15 @@ public sealed class PostReactionService(AppDbContext dbContext, IPostAccessServi
             throw new NotFoundException("Post", postId);
     }
 
+    private async Task ExecuteCommunityLockedAsync(Guid? communityId, Func<CancellationToken, Task> operation, CancellationToken ct)
+    {
+        if (communityId is not Guid community) { await operation(ct); return; }
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
+        await CommunityTransactionLock.AcquireAsync(dbContext, community, ct);
+        await operation(ct);
+        await transaction.CommitAsync(ct);
+    }
+
     private async Task<PostReactionResponse> BuildResponseAsync(
         Guid postId,
         Guid? userId,
@@ -105,6 +109,7 @@ public sealed class PostReactionService(AppDbContext dbContext, IPostAccessServi
         var reactions = await dbContext.PostReactions
             .AsNoTracking()
             .Where(reaction => reaction.PostId == postId
+                && reaction.QuarantinedAt == null
                 && !dbContext.CommunityBans.Any(b=>b.CommunityId==reaction.Post.CommunityId&&b.UserId==reaction.UserId&&b.CreatedAt>=reaction.CreatedAt))
             .ToListAsync(cancellationToken);
 

@@ -7,10 +7,11 @@ using SocialNetwork.Domain.Content.Entities;
 using SocialNetwork.Application.Content.Posts.Interfaces;
 using SocialNetwork.Application.Common.Responses;
 using SocialNetwork.Infrastructure.Persistence;
+using SocialNetwork.Application.Notifications;
 
 namespace SocialNetwork.Infrastructure.Content.Comments;
 
-public sealed class CommentService(AppDbContext dbContext, IPostAccessService postAccess) : ICommentService
+public sealed class CommentService(AppDbContext dbContext, IPostAccessService postAccess, INotificationService? notifications = null) : ICommentService
 {
     public async Task<CommentResponse> CreateAsync(
         Guid postId,
@@ -19,23 +20,29 @@ public sealed class CommentService(AppDbContext dbContext, IPostAccessService po
         CancellationToken cancellationToken)
     {
         await postAccess.EnsureCanViewAsync(postId,authorId,cancellationToken);
-
-        if (request.ParentCommentId is not null &&
-            !await dbContext.Comments.AnyAsync(comment =>
-                comment.Id == request.ParentCommentId &&
-                comment.PostId == postId &&
-                comment.Status == "ACTIVE" && comment.QuarantinedAt == null, cancellationToken))
-            throw new NotFoundException("Parent comment", request.ParentCommentId);
-
-        var comment = new Comment
+        var communityId = await dbContext.Posts.Where(x => x.Id == postId).Select(x => (Guid?)x.CommunityId).SingleOrDefaultAsync(cancellationToken)
+            ?? throw new NotFoundException("Post", postId);
+        Comment? comment = null;
+        if (communityId is Guid community)
         {
-            PostId = postId,
-            AuthorId = authorId,
-            ParentCommentId = request.ParentCommentId,
-            Content = request.Content.Trim()
-        };
-        dbContext.Comments.Add(comment);
-        await dbContext.SaveChangesAsync(cancellationToken);
+            await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+            await CommunityTransactionLock.AcquireAsync(dbContext, community, cancellationToken);
+            await postAccess.EnsureCanViewAsync(postId, authorId, cancellationToken);
+            await EnsureParentCommentAsync(postId, request.ParentCommentId, cancellationToken);
+            comment = NewComment(postId, authorId, request);
+            dbContext.Comments.Add(comment);
+            await QueueCommentNotificationsAsync(comment, cancellationToken);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        else
+        {
+            await EnsureParentCommentAsync(postId, request.ParentCommentId, cancellationToken);
+            comment = NewComment(postId, authorId, request);
+            dbContext.Comments.Add(comment);
+            await QueueCommentNotificationsAsync(comment, cancellationToken);
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
         return Map(comment, []);
     }
 
@@ -72,6 +79,21 @@ public sealed class CommentService(AppDbContext dbContext, IPostAccessService po
             ?? throw new NotFoundException("Comment", id);
         EnsureAuthor(comment, authorId);
         await postAccess.EnsureCanViewAsync(comment.PostId,authorId,cancellationToken);
+        var communityId = await dbContext.Posts.Where(x => x.Id == comment.PostId).Select(x => (Guid?)x.CommunityId).SingleOrDefaultAsync(cancellationToken);
+        if (communityId is Guid community)
+        {
+            await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+            await CommunityTransactionLock.AcquireAsync(dbContext, community, cancellationToken);
+            comment = await dbContext.Comments.SingleOrDefaultAsync(item => item.Id == id && item.Status == "ACTIVE" && item.QuarantinedAt == null, cancellationToken)
+                ?? throw new NotFoundException("Comment", id);
+            EnsureAuthor(comment, authorId);
+            await postAccess.EnsureCanViewAsync(comment.PostId, authorId, cancellationToken);
+            comment.Content = content.Trim();
+            comment.UpdatedAt = DateTime.UtcNow;
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return Map(comment, []);
+        }
         comment.Content = content.Trim();
         comment.UpdatedAt = DateTime.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -85,6 +107,21 @@ public sealed class CommentService(AppDbContext dbContext, IPostAccessService po
             ?? throw new NotFoundException("Comment", id);
         EnsureAuthor(comment, authorId);
         await postAccess.EnsureCanViewAsync(comment.PostId,authorId,cancellationToken);
+        var communityId = await dbContext.Posts.Where(x => x.Id == comment.PostId).Select(x => (Guid?)x.CommunityId).SingleOrDefaultAsync(cancellationToken);
+        if (communityId is Guid community)
+        {
+            await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+            await CommunityTransactionLock.AcquireAsync(dbContext, community, cancellationToken);
+            comment = await dbContext.Comments.SingleOrDefaultAsync(item => item.Id == id && item.Status == "ACTIVE" && item.QuarantinedAt == null, cancellationToken)
+                ?? throw new NotFoundException("Comment", id);
+            EnsureAuthor(comment, authorId);
+            await postAccess.EnsureCanViewAsync(comment.PostId, authorId, cancellationToken);
+            comment.Status = "DELETED";
+            comment.DeletedAt = DateTime.UtcNow;
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
         comment.Status = "DELETED";
         comment.DeletedAt = DateTime.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -105,5 +142,35 @@ public sealed class CommentService(AppDbContext dbContext, IPostAccessService po
     {
         if (comment.AuthorId != authorId)
             throw new ForbiddenException("Only the comment author can modify this comment.");
+    }
+
+    private static Comment NewComment(Guid postId, Guid authorId, CreateCommentRequest request) => new()
+    {
+        PostId = postId,
+        AuthorId = authorId,
+        ParentCommentId = request.ParentCommentId,
+        Content = request.Content.Trim()
+    };
+
+    private async Task EnsureParentCommentAsync(Guid postId, Guid? parentId, CancellationToken ct)
+    {
+        if (parentId is Guid parent && !await dbContext.Comments.AnyAsync(comment => comment.Id == parent && comment.PostId == postId
+            && comment.Status == "ACTIVE" && comment.QuarantinedAt == null, ct))
+            throw new NotFoundException("Parent comment", parent);
+    }
+
+    private async Task QueueCommentNotificationsAsync(Comment comment, CancellationToken ct)
+    {
+        if (notifications is null) return;
+        var postOwner = await dbContext.Posts.Where(x => x.Id == comment.PostId).Select(x => x.AuthorId).SingleAsync(ct);
+        var type = comment.ParentCommentId is null ? "POST_COMMENT" : "COMMENT_REPLY";
+        var target = comment.ParentCommentId is Guid parent
+            ? await dbContext.Comments.Where(x => x.Id == parent).Select(x => x.AuthorId).SingleAsync(ct)
+            : postOwner;
+        await notifications.QueueAsync(postOwner, comment.AuthorId, "POST_COMMENT", "Someone commented on your post", null,
+            "COMMENT", comment.Id, $"post-comment:{comment.Id}:{postOwner}", ct);
+        if (target != postOwner)
+            await notifications.QueueAsync(target, comment.AuthorId, type, "Someone replied to your comment", null,
+                "COMMENT", comment.Id, $"comment-reply:{comment.Id}:{target}", ct);
     }
 }

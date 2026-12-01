@@ -4,10 +4,11 @@ using SocialNetwork.Application.Common.Responses;
 using SocialNetwork.Application.Identity.SocialGraph;
 using SocialNetwork.Domain.Identity.Entities;
 using SocialNetwork.Infrastructure.Persistence;
+using SocialNetwork.Application.Notifications;
 
 namespace SocialNetwork.Infrastructure.Identity;
 
-public sealed class SocialGraphService(AppDbContext db) : ISocialGraphService
+public sealed class SocialGraphService(AppDbContext db, INotificationService notifications) : ISocialGraphService
 {
     private IQueryable<User> PublicUsers => db.Users.AsNoTracking().Include(x => x.Profile);
     private static PublicUserResponse Map(User u) => new(u.Id, u.Username, u.Profile?.DisplayName, u.Profile?.Bio, u.Profile?.AvatarUrl, u.CreatedAt);
@@ -65,10 +66,10 @@ public sealed class SocialGraphService(AppDbContext db) : ISocialGraphService
         if(v==id)throw new BusinessRuleException("You cannot send a friend request to yourself."); await EnsureUser(id,ct);await EnsureUnblocked(v,id,ct);
         if(await db.FriendRequests.AnyAsync(x=>x.Status=="ACCEPTED"&&((x.SenderId==v&&x.ReceiverId==id)||(x.SenderId==id&&x.ReceiverId==v)),ct))throw new ConflictException("You are already friends.");
         var old=await db.FriendRequests.SingleOrDefaultAsync(x=>x.Status=="PENDING"&&((x.SenderId==v&&x.ReceiverId==id)||(x.SenderId==id&&x.ReceiverId==v)),ct);
-        if(old!=null){if(old.SenderId==id){old.Status="ACCEPTED";old.RespondedAt=DateTime.UtcNow;await db.SaveChangesAsync(ct);return Map(old);}throw new ConflictException("A friend request is already pending.");}
-        var r=new FriendRequest{SenderId=v,ReceiverId=id};db.FriendRequests.Add(r);await db.SaveChangesAsync(ct);return Map(r);
+        if(old!=null){if(old.SenderId==id){old.Status="ACCEPTED";old.RespondedAt=DateTime.UtcNow;await notifications.QueueAsync(id,v,"FRIEND_REQUEST_ACCEPTED","Friend request accepted",null,"FRIEND_REQUEST",old.Id,$"friend-request-accepted:{old.Id}",ct);await db.SaveChangesAsync(ct);return Map(old);}throw new ConflictException("A friend request is already pending.");}
+        var r=new FriendRequest{SenderId=v,ReceiverId=id};db.FriendRequests.Add(r);await notifications.QueueAsync(id,v,"FRIEND_REQUEST_RECEIVED","New friend request",null,"FRIEND_REQUEST",r.Id,$"friend-request-received:{r.Id}",ct);await db.SaveChangesAsync(ct);return Map(r);
     }
-    public async Task<FriendRequestResponse> RespondFriendRequestAsync(Guid v,Guid id,bool accept,CancellationToken ct){var r=await db.FriendRequests.SingleOrDefaultAsync(x=>x.Id==id,ct)??throw new NotFoundException("Friend request",id);if(r.ReceiverId!=v)throw new ForbiddenException("Only the recipient can respond to this request.");if(r.Status!="PENDING")throw new ConflictException("Friend request is no longer pending.");await EnsureUnblocked(v,r.SenderId,ct);r.Status=accept?"ACCEPTED":"REJECTED";r.RespondedAt=DateTime.UtcNow;await db.SaveChangesAsync(ct);return Map(r);}
+    public async Task<FriendRequestResponse> RespondFriendRequestAsync(Guid v,Guid id,bool accept,CancellationToken ct){var r=await db.FriendRequests.SingleOrDefaultAsync(x=>x.Id==id,ct)??throw new NotFoundException("Friend request",id);if(r.ReceiverId!=v)throw new ForbiddenException("Only the recipient can respond to this request.");if(r.Status!="PENDING")throw new ConflictException("Friend request is no longer pending.");await EnsureUnblocked(v,r.SenderId,ct);r.Status=accept?"ACCEPTED":"REJECTED";r.RespondedAt=DateTime.UtcNow;if(accept)await notifications.QueueAsync(r.SenderId,v,"FRIEND_REQUEST_ACCEPTED","Friend request accepted",null,"FRIEND_REQUEST",r.Id,$"friend-request-accepted:{r.Id}",ct);await db.SaveChangesAsync(ct);return Map(r);}
     public async Task CancelFriendRequestAsync(Guid v,Guid id,CancellationToken ct){var r=await db.FriendRequests.SingleOrDefaultAsync(x=>x.Id==id,ct)??throw new NotFoundException("Friend request",id);if(r.SenderId!=v)throw new ForbiddenException("Only the sender can cancel this request.");if(r.Status!="PENDING")throw new ConflictException("Friend request is no longer pending.");r.Status="CANCELLED";r.RespondedAt=DateTime.UtcNow;await db.SaveChangesAsync(ct);}
     public async Task RemoveFriendAsync(Guid v,Guid id,CancellationToken ct){await EnsureUser(id,ct);var r=await db.FriendRequests.SingleOrDefaultAsync(x=>x.Status=="ACCEPTED"&&((x.SenderId==v&&x.ReceiverId==id)||(x.SenderId==id&&x.ReceiverId==v)),ct)??throw new NotFoundException("Friendship",id);r.Status="REMOVED";r.RespondedAt=DateTime.UtcNow;await db.SaveChangesAsync(ct);}
     public async Task<PagedResponse<PublicUserResponse>> GetFriendsAsync(Guid id,int p,int s,Guid viewer,CancellationToken ct){await EnsureUser(id,ct);await EnsureUnblocked(viewer,id,ct);var q=PublicUsers.Where(u=>db.FriendRequests.Any(r=>r.Status=="ACCEPTED"&&((r.SenderId==id&&r.ReceiverId==u.Id)||(r.SenderId==u.Id&&r.ReceiverId==id)))&&!db.UserBlocks.Any(b=>(b.BlockerId==viewer&&b.BlockedId==u.Id)||(b.BlockerId==u.Id&&b.BlockedId==viewer)));return await UsersPage(q,p,s,ct);}

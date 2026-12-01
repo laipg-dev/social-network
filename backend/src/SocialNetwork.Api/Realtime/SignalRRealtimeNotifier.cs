@@ -8,11 +8,14 @@ public sealed class SignalRRealtimeNotifier
     : IRealtimeNotifier
 {
     private readonly IHubContext<RealtimeHub> _hubContext;
+    private readonly IRealtimeConnectionRegistry _connections;
 
     public SignalRRealtimeNotifier(
-        IHubContext<RealtimeHub> hubContext)
+        IHubContext<RealtimeHub> hubContext,
+        IRealtimeConnectionRegistry connections)
     {
         _hubContext = hubContext;
+        _connections = connections;
     }
 
     public Task SendToUserAsync(
@@ -21,12 +24,7 @@ public sealed class SignalRRealtimeNotifier
         object data,
         CancellationToken cancellationToken = default)
     {
-        return _hubContext.Clients
-            .Group($"user:{userId}")
-            .SendAsync(
-                eventName,
-                data,
-                cancellationToken);
+        return SendToConnectionsAsync(userId, eventName, data, cancellationToken);
     }
 
     public Task SendToUsersAsync(
@@ -35,17 +33,7 @@ public sealed class SignalRRealtimeNotifier
         object data,
         CancellationToken cancellationToken = default)
     {
-        var groups = userIds
-            .Distinct()
-            .Select(id => $"user:{id}")
-            .ToList();
-
-        return _hubContext.Clients
-            .Groups(groups)
-            .SendAsync(
-                eventName,
-                data,
-                cancellationToken);
+        return Task.WhenAll(userIds.Distinct().Select(id => SendToConnectionsAsync(id, eventName, data, cancellationToken)));
     }
 
     public Task SendToGroupAsync(
@@ -60,5 +48,12 @@ public sealed class SignalRRealtimeNotifier
                 eventName,
                 data,
                 cancellationToken);
+    }
+
+    private async Task SendToConnectionsAsync(Guid userId, string eventName, object data, CancellationToken cancellationToken)
+    {
+        var ids = await _connections.GetConnectionsAsync(userId, cancellationToken);
+        if (ids.Count == 0) return;
+        await _hubContext.Clients.Clients(ids).SendAsync(eventName, data, cancellationToken);
     }
 }

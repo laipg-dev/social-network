@@ -53,76 +53,7 @@ public class CommunityMemberService : ICommunityMemberService
                 "This community is closed and does not accept new members.");
         }
 
-        var member = await _memberRepository.GetAsync(
-            communityId,
-            currentUserId,
-            includeRoles: true,
-            cancellationToken);
-
-        if (member is not null
-            && member.Status == CommunityMemberStatus.Active)
-        {
-            throw new ConflictException(
-                "You are already a member of this community.");
-        }
-
-        if (member is not null
-            && member.Status == CommunityMemberStatus.Pending)
-        {
-            throw new ConflictException(
-                "Your join request is already pending.");
-        }
-
-        var now = DateTime.UtcNow;
-        var becomesActive = community.IsPublic;
-
-        if (member is null)
-        {
-            member = new CommunityMember
-            {
-                CommunityId = communityId,
-                UserId = currentUserId,
-                Status = becomesActive
-                    ? CommunityMemberStatus.Active
-                    : CommunityMemberStatus.Pending,
-                RequestedAt = now,
-                JoinedAt = becomesActive ? now : null
-            };
-
-            if (becomesActive)
-            {
-                await EnsureDefaultRoleAsync(
-                    member,
-                    communityId,
-                    cancellationToken);
-            }
-
-            await _memberRepository.AddAsync(
-                member,
-                cancellationToken);
-        }
-        else
-        {
-            member.Status = becomesActive
-                ? CommunityMemberStatus.Active
-                : CommunityMemberStatus.Pending;
-            member.RequestedAt = now;
-            member.JoinedAt = becomesActive ? now : null;
-            member.LeftAt = null;
-            member.UpdatedAt = now;
-
-            if (becomesActive)
-            {
-                await EnsureDefaultRoleAsync(
-                    member,
-                    communityId,
-                    cancellationToken);
-            }
-
-            await _memberRepository.UpdateAsync(
-                member,
-                cancellationToken);
-        }
+        await _memberRepository.JoinAsync(communityId, currentUserId, cancellationToken);
 
         return await ReloadAsync(
             communityId,
@@ -145,28 +76,8 @@ public class CommunityMemberService : ICommunityMemberService
                 "The community owner cannot leave. Transfer ownership first.");
         }
 
-        var member = await _memberRepository.GetAsync(
-            communityId,
-            currentUserId,
-            includeRoles: true,
-            cancellationToken);
-
-        if (member is null
-            || member.Status is CommunityMemberStatus.Left
-                or CommunityMemberStatus.Rejected)
-        {
-            throw new NotFoundException(
-                "Membership",
-                currentUserId);
-        }
-
-        await MarkAsLeftAsync(
-            member,
-            cancellationToken);
-
-        await _memberRepository.UpdateAsync(
-            member,
-            cancellationToken);
+        await _memberRepository.ChangeStatusAsync(communityId, currentUserId, CommunityMemberStatus.Left,
+            currentUserId, requiredPermission: null, requiredCurrentStatus: null, cancellationToken);
     }
 
     public async Task<CommunityMemberResponse> GetMeAsync(
@@ -260,30 +171,8 @@ public class CommunityMemberService : ICommunityMemberService
             CommunityPermissions.CommunityMemberManage,
             cancellationToken);
 
-        var member = await GetMemberForUpdateAsync(
-            communityId,
-            userId,
-            cancellationToken);
-
-        if (member.Status != CommunityMemberStatus.Pending)
-        {
-            throw new BusinessRuleException(
-                "Only pending join requests can be approved.");
-        }
-
-        member.Status = CommunityMemberStatus.Active;
-        member.JoinedAt = DateTime.UtcNow;
-        member.LeftAt = null;
-        member.UpdatedAt = DateTime.UtcNow;
-
-        await EnsureDefaultRoleAsync(
-            member,
-            communityId,
-            cancellationToken);
-
-        await _memberRepository.UpdateAsync(
-            member,
-            cancellationToken);
+        await _memberRepository.ChangeStatusAsync(communityId, userId, CommunityMemberStatus.Active,
+            currentUserId, CommunityPermissions.CommunityMemberManage, CommunityMemberStatus.Pending, cancellationToken);
 
         return await ReloadAsync(
             communityId,
@@ -303,23 +192,8 @@ public class CommunityMemberService : ICommunityMemberService
             CommunityPermissions.CommunityMemberManage,
             cancellationToken);
 
-        var member = await GetMemberForUpdateAsync(
-            communityId,
-            userId,
-            cancellationToken);
-
-        if (member.Status != CommunityMemberStatus.Pending)
-        {
-            throw new BusinessRuleException(
-                "Only pending join requests can be rejected.");
-        }
-
-        member.Status = CommunityMemberStatus.Rejected;
-        member.UpdatedAt = DateTime.UtcNow;
-
-        await _memberRepository.UpdateAsync(
-            member,
-            cancellationToken);
+        await _memberRepository.ChangeStatusAsync(communityId, userId, CommunityMemberStatus.Rejected,
+            currentUserId, CommunityPermissions.CommunityMemberManage, CommunityMemberStatus.Pending, cancellationToken);
 
         return await ReloadAsync(
             communityId,
@@ -355,23 +229,8 @@ public class CommunityMemberService : ICommunityMemberService
                 "The community owner cannot be removed.");
         }
 
-        var member = await GetMemberForUpdateAsync(
-            communityId,
-            userId,
-            cancellationToken);
-
-        if (member.Status is CommunityMemberStatus.Left
-            or CommunityMemberStatus.Rejected)
-        {
-            throw new BusinessRuleException(
-                "This user is not an active member of the community.");
-        }
-
-        await MarkAsLeftAsync(member, cancellationToken);
-
-        await _memberRepository.UpdateAsync(
-            member,
-            cancellationToken);
+        await _memberRepository.ChangeStatusAsync(communityId, userId, CommunityMemberStatus.Left,
+            currentUserId, CommunityPermissions.CommunityMemberManage, null, cancellationToken);
     }
 
     public async Task<CommunityMemberResponse> UpdateStatusAsync(
@@ -405,31 +264,8 @@ public class CommunityMemberService : ICommunityMemberService
                 "The community owner status cannot be changed.");
         }
 
-        var member = await GetMemberForUpdateAsync(
-            communityId,
-            userId,
-            cancellationToken);
-
-        if (status == CommunityMemberStatus.Active)
-        {
-            member.Status = CommunityMemberStatus.Active;
-            member.JoinedAt ??= DateTime.UtcNow;
-            member.LeftAt = null;
-            member.UpdatedAt = DateTime.UtcNow;
-
-            await EnsureDefaultRoleAsync(
-                member,
-                communityId,
-                cancellationToken);
-        }
-        else
-        {
-            await MarkAsLeftAsync(member, cancellationToken);
-        }
-
-        await _memberRepository.UpdateAsync(
-            member,
-            cancellationToken);
+        await _memberRepository.ChangeStatusAsync(communityId, userId, status,
+            currentUserId, CommunityPermissions.CommunityMemberManage, null, cancellationToken);
 
         return await ReloadAsync(
             communityId,
@@ -447,19 +283,6 @@ public class CommunityMemberService : ICommunityMemberService
             ?? throw new NotFoundException("Community", communityId);
     }
 
-    private async Task<CommunityMember> GetMemberForUpdateAsync(
-        Guid communityId,
-        Guid userId,
-        CancellationToken cancellationToken)
-    {
-        return await _memberRepository.GetAsync(
-            communityId,
-            userId,
-            includeRoles: true,
-            cancellationToken)
-            ?? throw new NotFoundException("Membership", userId);
-    }
-
     private async Task MarkAsLeftAsync(
         CommunityMember member,
         CancellationToken cancellationToken)
@@ -471,30 +294,6 @@ public class CommunityMemberService : ICommunityMemberService
         await _memberRepository.RemoveRolesAsync(
             member,
             cancellationToken);
-    }
-
-    private async Task EnsureDefaultRoleAsync(
-        CommunityMember member,
-        Guid communityId,
-        CancellationToken cancellationToken)
-    {
-        if (member.Roles.Count > 0)
-        {
-            return;
-        }
-
-        var defaultRole = await _memberRepository.GetDefaultRoleAsync(
-            communityId,
-            cancellationToken)
-            ?? throw new BusinessRuleException(
-                "This community has no default role configured.");
-
-        member.Roles.Add(new CommunityMemberRole
-        {
-            CommunityId = communityId,
-            UserId = member.UserId,
-            RoleId = defaultRole.Id
-        });
     }
 
     private async Task<CommunityMemberResponse> ReloadAsync(

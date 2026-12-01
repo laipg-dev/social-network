@@ -17,6 +17,9 @@ public class NotificationConfiguration
             .HasMaxLength(50)
             .IsRequired();
 
+        builder.Property(x => x.DeduplicationKey).HasMaxLength(200);
+        builder.HasIndex(x => x.DeduplicationKey).IsUnique();
+
         builder.Property(x => x.Title)
             .HasMaxLength(200);
 
@@ -25,6 +28,8 @@ public class NotificationConfiguration
 
         builder.Property(x => x.ReferenceType)
             .HasMaxLength(50);
+
+        builder.HasIndex(x => new { x.ReferenceType, x.ReferenceId, x.SuppressedAt });
 
         builder.HasOne(x => x.User)
             .WithMany()
@@ -42,5 +47,6 @@ public class NotificationConfiguration
             x.IsRead,
             x.CreatedAt
         });
+        builder.HasIndex(x => new { x.UserId, x.CreatedAt });
     }
 }

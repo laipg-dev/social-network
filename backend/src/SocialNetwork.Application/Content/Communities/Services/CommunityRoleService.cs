@@ -242,14 +242,10 @@ public class CommunityRoleService : ICommunityRoleService
 
             EnsureCanManagePosition(access, targetRole.Position);
 
-            await _roleRepository.ReassignMembersAsync(
-                communityId,
-                role.Id,
-                targetRole.Id,
-                cancellationToken);
         }
 
-        await _roleRepository.DeleteAsync(role, cancellationToken);
+        await _roleRepository.DeleteWithReassignmentAsync(
+            communityId, role.Id, reassignToRoleId, currentUserId, cancellationToken);
     }
 
     public async Task<CommunityRoleResponse> SetDefaultAsync(
@@ -272,10 +268,8 @@ public class CommunityRoleService : ICommunityRoleService
         EnsureNotOwnerRole(role);
         EnsureCanManagePosition(access, role.Position);
 
-        if (!role.IsDefault)
-        {
-            await _roleRepository.SetDefaultAsync(role, cancellationToken);
-        }
+        // Always serialize the request; the role may have stopped being default while this snapshot waited.
+        await _roleRepository.SetDefaultAsync(role, currentUserId, cancellationToken);
 
         var counts = await _roleRepository.GetMemberCountsAsync(
             communityId,
@@ -445,6 +439,7 @@ public class CommunityRoleService : ICommunityRoleService
         await _roleRepository.ReplacePermissionsAsync(
             role,
             permissions.Select(x => x.Id).ToArray(),
+            currentUserId,
             cancellationToken);
 
         var counts = await _roleRepository.GetMemberCountsAsync(
@@ -561,38 +556,8 @@ public class CommunityRoleService : ICommunityRoleService
             finalRoleIds = [defaultRole.Id];
         }
 
-        var currentRoleIds = member.Roles
-            .Select(x => x.RoleId)
-            .ToHashSet();
-
-        var roleIdsToRemove = currentRoleIds
-            .Where(roleId => !finalRoleIds.Contains(roleId))
-            .ToArray();
-
-        if (roleIdsToRemove.Length > 0)
-        {
-            await _memberRepository.RemoveRolesAsync(
-                member,
-                roleIdsToRemove,
-                cancellationToken);
-        }
-
-        foreach (var roleId in finalRoleIds)
-        {
-            if (currentRoleIds.Contains(roleId))
-            {
-                continue;
-            }
-
-            member.Roles.Add(new CommunityMemberRole
-            {
-                CommunityId = communityId,
-                UserId = userId,
-                RoleId = roleId
-            });
-        }
-
-        await _memberRepository.UpdateAsync(member, cancellationToken);
+        await _memberRepository.AssignRolesAsync(
+            communityId, userId, finalRoleIds, currentUserId, cancellationToken);
 
         var updated = await _memberRepository.GetAsync(
             communityId,

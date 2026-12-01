@@ -15,9 +15,11 @@ public interface IRoomMemberRepository
 
     Task AddAsync(
         RoomMember member,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 
     Task RemoveAsync(
         RoomMember member,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 }

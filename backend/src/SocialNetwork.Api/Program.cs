@@ -14,7 +14,6 @@ using SocialNetwork.Application.Content.Communities.Services;
 using SocialNetwork.Infrastructure.Persistence.Repositories;
 using SocialNetwork.Infrastructure.Authorization;
 using SocialNetwork.Application.Common.Realtime;
-using SocialNetwork.Api.Realtime;
 using SocialNetwork.Application.Identity.Profile.Interfaces;
 using SocialNetwork.Application.Content.Communities.Interfaces;
 using SocialNetwork.Application.Content.Comments.Interfaces;
@@ -29,6 +28,11 @@ using SocialNetwork.Application.Identity.SocialGraph;
 using SocialNetwork.Infrastructure.Identity;
 using System.Threading.RateLimiting;
 using SocialNetwork.Api.Filters;
+using SocialNetwork.Application.Content.Messaging.RoomMessages;
+using SocialNetwork.Infrastructure.Messaging;
+using SocialNetwork.Application.Content.Messaging.DirectMessages;
+using SocialNetwork.Domain.Messaging.Entities;
+using SocialNetwork.Api.Realtime;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -56,6 +60,9 @@ builder.Services.AddRateLimiter(options =>
             QueueLimit = 0,
             AutoReplenishment = true
         }));
+    options.AddPolicy("report-create", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? context.User.FindFirst("sub")?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromHours(1), QueueLimit = 0, AutoReplenishment = true }));
 });
 // Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddSwaggerDocumentation();
@@ -67,9 +74,13 @@ builder.Services.AddJwtAuthentication(builder.Configuration);
 builder.Services.AddCorsPolicy(
     builder.Configuration);
 builder.Services.AddSignalR();
+builder.Services.AddHttpClient();
+builder.Services.AddScoped<ILiveKitProvider, LiveKitProvider>();
 builder.Services.AddScoped<
     IRealtimeNotifier,
     SignalRRealtimeNotifier>();
+builder.Services.AddHostedService<RealtimeConnectionExpiryService>();
+builder.Services.AddScoped<IRealtimeAccessRevoker, SignalRRealtimeAccessRevoker>();
     
     builder.Services.AddScoped<IPostService, PostService>();
     builder.Services.AddScoped<ISocialGraphService, SocialGraphService>();
@@ -97,6 +108,9 @@ builder.Services.AddScoped<
     builder.Services.AddScoped<IRoomMemberRepository, RoomMemberRepository>();
     builder.Services.AddScoped<IRoomPermissionService, RoomPermissionService>();
     builder.Services.AddScoped<IRoomPermissionRepository, RoomPermissionRepository>();
+    builder.Services.AddScoped<IRoomMessageService, RoomMessageService>();
+    builder.Services.AddScoped<IDirectMessageService, DirectMessageService>();
+    builder.Services.Configure<SocialNetwork.Application.Content.Messaging.DirectMessages.GroupConversationOptions>(builder.Configuration.GetSection("GroupConversations"));
 
 
 var app = builder.Build();
@@ -125,10 +139,11 @@ app.UseHttpsRedirection();
 app.UseCors(CorsExtensions.PolicyName);
 
 app.UseAuthentication();
+app.UseMiddleware<SocialNetwork.Api.Authorization.AccountSuspensionMiddleware>();
 app.UseAuthorization();
 app.UseRateLimiter();
     
 app.MapControllers();
 
-app.MapHub<RealtimeHub>("/hubs/realtime");
+app.MapHub<RealtimeHub>("/hubs/realtime", options => options.CloseOnAuthenticationExpiration = true);
 app.Run();

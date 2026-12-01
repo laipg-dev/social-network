@@ -7,7 +7,9 @@ public class RoomMessageAttachment
     // Foreign Key
     public Guid RoomMessageId { get; set; }
 
-    public string Url { get; set; } = string.Empty;
+    // Legacy public URL retained for migration/audit compatibility. New uploads use StorageKey.
+    public string? Url { get; set; }
+    public string? StorageKey { get; set; }
     public string FileType { get; set; } = string.Empty;
     public string? FileName { get; set; }
     public long? FileSize { get; set; }

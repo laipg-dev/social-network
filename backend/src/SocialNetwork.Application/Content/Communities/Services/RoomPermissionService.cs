@@ -176,6 +176,7 @@ public class RoomPermissionService : IRoomPermissionService
                     permission.Id,
                     allowedByCode[permission.Code]))
                 .ToArray(),
+            currentUserId,
             cancellationToken);
 
         return permissions
@@ -253,6 +254,7 @@ public class RoomPermissionService : IRoomPermissionService
             roomId,
             roleId,
             permission.Id,
+            currentUserId,
             cancellationToken);
     }
 

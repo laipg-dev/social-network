@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SocialNetwork.Application.Common.Interfaces;
+using SocialNetwork.Application.Common.Realtime;
 using SocialNetwork.Application.Content.Communities.Interfaces;
 using SocialNetwork.Application.Content.Communities.Requests;
 
@@ -11,7 +12,8 @@ namespace SocialNetwork.Api.Controllers;
 public sealed class CommunitiesController(
     ICommunityService communityService,
     ICommunityMemberService memberService,
-    ICurrentUser currentUser) : ControllerBase
+    ICurrentUser currentUser,
+    IRealtimeAccessRevoker realtimeRevoker) : ControllerBase
 {
     [HttpGet]
     [AllowAnonymous]
@@ -73,12 +75,17 @@ public sealed class CommunitiesController(
     public async Task<IActionResult> UpdateStatus(
         Guid id,
         [FromBody] UpdateCommunityStatusRequest request,
-        CancellationToken cancellationToken) =>
-        Ok(await communityService.UpdateStatusAsync(
+        CancellationToken cancellationToken)
+    {
+        var result = await communityService.UpdateStatusAsync(
             currentUser.UserId,
             id,
             request,
-            cancellationToken));
+            cancellationToken);
+        if (!string.Equals(result.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+            await realtimeRevoker.RevokeResourceAsync("COMMUNITY", id, cancellationToken);
+        return Ok(result);
+    }
 
     [HttpDelete("{id:guid}")]
     [Authorize]
@@ -90,6 +97,7 @@ public sealed class CommunitiesController(
             currentUser.UserId,
             id,
             cancellationToken);
+        await realtimeRevoker.RevokeResourceAsync("COMMUNITY", id, cancellationToken);
         return NoContent();
     }
 
@@ -112,6 +120,7 @@ public sealed class CommunitiesController(
         CancellationToken cancellationToken)
     {
         await memberService.LeaveAsync(currentUser.UserId, id, cancellationToken);
+        await realtimeRevoker.RevokeUserResourceAsync(currentUser.UserId, "COMMUNITY", id, cancellationToken);
         return NoContent();
     }
 }

@@ -8,6 +8,10 @@ public interface IPostRepository
         Guid id,
         CancellationToken cancellationToken = default);
 
+    Task<Post?> GetVisibleByIdAsync(Guid id, CancellationToken cancellationToken = default);
+
+    Task ExecuteCommunityTransactionAsync(Guid communityId, Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default);
+
     Task AddAsync(
         Post post,
         CancellationToken cancellationToken = default);

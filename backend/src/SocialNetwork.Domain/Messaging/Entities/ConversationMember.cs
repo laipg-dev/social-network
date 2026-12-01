@@ -9,6 +9,10 @@ public class ConversationMember
 
     public DateTime JoinedAt { get; set; } = DateTime.UtcNow;
 
+    public DateTime? LastReadAt { get; set; }
+
+    public string Role { get; set; } = "MEMBER";
+
     public Conversation Conversation { get; set; } = null!;
     public User User { get; set; } = null!;
 }

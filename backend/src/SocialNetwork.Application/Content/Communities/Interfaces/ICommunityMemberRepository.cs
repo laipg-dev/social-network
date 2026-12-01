@@ -25,10 +25,26 @@ public interface ICommunityMemberRepository
 
     Task AddAsync(
         CommunityMember member,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 
     Task UpdateAsync(
         CommunityMember member,
+        Guid actorUserId,
+        string? requiredPermission,
+        CancellationToken cancellationToken = default);
+
+    Task JoinAsync(Guid communityId, Guid userId, CancellationToken cancellationToken = default);
+
+    Task AssignRolesAsync(
+        Guid communityId,
+        Guid userId,
+        IReadOnlyCollection<Guid> roleIds,
+        Guid actorUserId,
+        CancellationToken cancellationToken = default);
+
+    Task<CommunityMember> ChangeStatusAsync(Guid communityId, Guid userId, string status,
+        Guid actorUserId, string? requiredPermission, string? requiredCurrentStatus,
         CancellationToken cancellationToken = default);
 
     Task RemoveRolesAsync(

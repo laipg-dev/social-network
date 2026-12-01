@@ -29,12 +29,6 @@ public class PostService : IPostService
         if (string.IsNullOrWhiteSpace(request.Content) && !hasMedia)
             throw new ValidationException(new Dictionary<string, string[]> { ["content"] = ["Post content cannot be empty."] });
         var visibility = NormalizeVisibility(request.Visibility);
-        if (request.CommunityId is Guid communityId)
-        {
-            var access = await _communityAuthorization.GetAccessAsync(communityId, authorId, cancellationToken);
-            if (access.IsBanned || !access.IsMember)
-                throw new ForbiddenException("Only active, non-banned community members can create community posts.");
-        }
         var post = new Post
         {
             AuthorId = authorId,
@@ -42,10 +36,17 @@ public class PostService : IPostService
             Visibility = visibility,
             CommunityId = request.CommunityId
         };
-
-        await _postRepository.AddAsync(
-            post,
-            cancellationToken);
+        if (request.CommunityId is Guid communityId)
+        {
+            // Early rejection only; authorization is repeated inside the locked transaction.
+            await EnsureCommunityWriterAsync(communityId, authorId, cancellationToken);
+            await _postRepository.ExecuteCommunityTransactionAsync(communityId, async token =>
+            {
+                await EnsureCommunityWriterAsync(communityId, authorId, token);
+                await _postRepository.AddAsync(post, token);
+            }, cancellationToken);
+        }
+        else await _postRepository.AddAsync(post, cancellationToken);
 
         return new PostResponse
         {
@@ -106,6 +107,21 @@ public class PostService : IPostService
             ?? throw new NotFoundException("Post", id);
         if (post.Status != "ACTIVE") throw new NotFoundException("Post", id);
         EnsureAuthor(post, authorId);
+        if (post.CommunityId is Guid communityId)
+        {
+            Post? updated = null;
+            await _postRepository.ExecuteCommunityTransactionAsync(communityId, async token =>
+            {
+                updated = await _postRepository.GetVisibleByIdAsync(id, token) ?? throw new NotFoundException("Post", id);
+                EnsureAuthor(updated, authorId);
+                await EnsureCommunityWriterAsync(communityId, authorId, token);
+                updated.Content = request.Content;
+                updated.Visibility = NormalizeVisibility(request.Visibility);
+                updated.UpdatedAt = DateTime.UtcNow;
+                await _postRepository.SaveChangesAsync(token);
+            }, cancellationToken);
+            return Map(updated!);
+        }
         post.Content = request.Content;
         post.Visibility = NormalizeVisibility(request.Visibility);
         post.UpdatedAt = DateTime.UtcNow;
@@ -119,6 +135,19 @@ public class PostService : IPostService
             ?? throw new NotFoundException("Post", id);
         EnsureAuthor(post, authorId);
         if (post.Status == "DELETED") return;
+        if (post.CommunityId is Guid communityId)
+        {
+            await _postRepository.ExecuteCommunityTransactionAsync(communityId, async token =>
+            {
+                var current = await _postRepository.GetVisibleByIdAsync(id, token) ?? throw new NotFoundException("Post", id);
+                EnsureAuthor(current, authorId);
+                await EnsureCommunityWriterAsync(communityId, authorId, token);
+                current.Status = "DELETED";
+                current.DeletedAt = DateTime.UtcNow;
+                await _postRepository.SaveChangesAsync(token);
+            }, cancellationToken);
+            return;
+        }
         post.Status = "DELETED";
         post.DeletedAt = DateTime.UtcNow;
         await _postRepository.SaveChangesAsync(cancellationToken);
@@ -128,6 +157,13 @@ public class PostService : IPostService
     {
         if (post.AuthorId != authorId)
             throw new ForbiddenException("Only the post author can modify this post.");
+    }
+
+    private async Task EnsureCommunityWriterAsync(Guid communityId, Guid authorId, CancellationToken ct)
+    {
+        var access = await _communityAuthorization.GetAccessAsync(communityId, authorId, ct);
+        if (access.IsBanned || !access.IsMember)
+            throw new ForbiddenException("Only active, non-banned community members can create or modify community posts.");
     }
 
     private static string NormalizeVisibility(string? visibility)

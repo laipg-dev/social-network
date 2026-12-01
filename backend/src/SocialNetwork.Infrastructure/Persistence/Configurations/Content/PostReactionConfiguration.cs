@@ -10,6 +10,7 @@ public class PostReactionConfiguration : IEntityTypeConfiguration<PostReaction>
     {
         builder.HasKey(x => new { x.PostId, x.UserId });
         builder.Property(x => x.Type).HasMaxLength(20).IsRequired();
+        builder.Property(x => x.QuarantinedAt);
         builder.HasOne(x => x.Post).WithMany(x => x.Reactions).HasForeignKey(x => x.PostId).OnDelete(DeleteBehavior.Cascade);
         builder.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
     }

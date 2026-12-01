@@ -15,8 +15,11 @@ public interface ICommunityBanService
     Task RestorePostAsync(Guid actorId, Guid communityId, Guid postId, CancellationToken ct);
     Task<PagedResponse<QuarantinedCommentResponse>> GetQuarantinedCommentsAsync(Guid actorId, Guid communityId, int page, int pageSize, CancellationToken ct);
     Task RestoreCommentAsync(Guid actorId, Guid communityId, Guid commentId, CancellationToken ct);
+    Task<PagedResponse<QuarantinedRoomMessageResponse>> GetQuarantinedRoomMessagesAsync(Guid actorId, Guid communityId, int page, int pageSize, CancellationToken ct);
+    Task RestoreRoomMessageAsync(Guid actorId, Guid communityId, Guid messageId, CancellationToken ct);
 }
 
 public sealed record QuarantinedPostResponse(Guid Id, Guid AuthorId, string? Username, string? Content, DateTime CreatedAt, IReadOnlyList<QuarantinedMediaResponse> Media);
 public sealed record QuarantinedMediaResponse(Guid Id, string? Url, DateTime? ExpiresAtUtc, string MediaType, int Position);
 public sealed record QuarantinedCommentResponse(Guid Id, Guid PostId, Guid? ParentCommentId, Guid AuthorId, string Content, DateTime CreatedAt, DateTime QuarantinedAt);
+public sealed record QuarantinedRoomMessageResponse(Guid Id, Guid RoomId, Guid AuthorId, string? Content, DateTime CreatedAt, DateTime QuarantinedAt);

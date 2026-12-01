@@ -14,6 +14,7 @@ public class Notification
     public Guid? ActorId { get; set; }
 
     public string Type { get; set; } = string.Empty;
+    public string? DeduplicationKey { get; set; }
 
     public string? Title { get; set; }
     public string? Content { get; set; }
@@ -29,6 +30,7 @@ public class Notification
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? ReadAt { get; set; }
+    public DateTime? SuppressedAt { get; set; }
 
     public User User { get; set; } = null!;
     public User? Actor { get; set; }

@@ -9,6 +9,10 @@ using SocialNetwork.Infrastructure.Storage;
 using SocialNetwork.Application.Identity.Auth.Interfaces;
 using SocialNetwork.Application.Common.Email;
 using SocialNetwork.Infrastructure.Email;
+using SocialNetwork.Application.Common.Realtime;
+using SocialNetwork.Infrastructure.Realtime;
+using SocialNetwork.Application.Notifications;
+using SocialNetwork.Infrastructure.Notifications;
 
 namespace SocialNetwork.Infrastructure;
 
@@ -44,6 +48,13 @@ public static class DependencyInjection
         });
         services.AddScoped<IStorageService, LocalFileStorage>();
         services.AddScoped<IAuthService, AuthService>();
+        services.AddSingleton<IRealtimeConnectionRegistry, InMemoryRealtimeConnectionRegistry>();
+        services.AddScoped<IPresenceService, PresenceService>();
+        services.AddScoped<INotificationService, NotificationService>();
+        services.AddScoped<IRealtimeSubscriptionAuthorization, RealtimeSubscriptionAuthorization>();
+        services.AddScoped<IRealtimeCoordinator, RealtimeCoordinator>();
+        services.AddScoped<IRealtimeEventPublisher, RealtimeEventPublisher>();
+        services.AddHostedService<RealtimeOutboxDispatcher>();
         return services;
     }
 }

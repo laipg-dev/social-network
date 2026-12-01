@@ -12,6 +12,8 @@ public class ModerationAction
     public string ActionType { get; set; } = string.Empty;
 
     public string? Note { get; set; }
+    public string? PreviousState { get; set; }
+    public string? NewState { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 

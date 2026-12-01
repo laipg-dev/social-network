@@ -3,8 +3,8 @@ using SocialNetwork.Domain.Identity.Entities;
 using SocialNetwork.Domain.Communities.Entities;
 using SocialNetwork.Domain.Content.Entities;
 using SocialNetwork.Domain.Messaging.Entities;
-using SocialNetwork.Domain.Notification.Entities;
 using SocialNetwork.Domain.Moderation.Entities;
+using SocialNetwork.Domain.Notification.Entities;
 
 namespace SocialNetwork.Infrastructure.Persistence;
 
@@ -39,18 +39,25 @@ public class AppDbContext : DbContext
     public DbSet<Bookmark> Bookmarks => Set<Bookmark>();
 
     public DbSet<Conversation> Conversations => Set<Conversation>();
+    public DbSet<GroupCall> GroupCalls => Set<GroupCall>();
+    public DbSet<GroupCallParticipant> GroupCallParticipants => Set<GroupCallParticipant>();
     public DbSet<ConversationMember> ConversationMembers => Set<ConversationMember>();
     public DbSet<DirectMessage> DirectMessages => Set<DirectMessage>();
     public DbSet<RoomMessage> RoomMessages => Set<RoomMessage>();
     public DbSet<DirectMessageAttachment> DirectMessageAttachments => Set<DirectMessageAttachment>();
     public DbSet<RoomMessageAttachment> RoomMessageAttachments => Set<RoomMessageAttachment>();
+    public DbSet<RoomMessageReaction> RoomMessageReactions => Set<RoomMessageReaction>();
+    public DbSet<RoomMessagePin> RoomMessagePins => Set<RoomMessagePin>();
+    public DbSet<RoomReadState> RoomReadStates => Set<RoomReadState>();
     public DbSet<MessageReaction> MessageReactions => Set<MessageReaction>();
 
     public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<RealtimeOutboxMessage> RealtimeOutboxMessages => Set<RealtimeOutboxMessage>();
 
     public DbSet<Report> Reports => Set<Report>();
     public DbSet<CommunityBan> CommunityBans => Set<CommunityBan>();
     public DbSet<ModerationAction> ModerationActions => Set<ModerationAction>();
+    public DbSet<GlobalRoleChange> GlobalRoleChanges => Set<GlobalRoleChange>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

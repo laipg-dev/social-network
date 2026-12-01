@@ -9,6 +9,11 @@ public class Conversation
 
     public string? Name { get; set; }
 
+    // Stable sorted participant key. A unique database index makes direct-chat creation race-safe.
+    public string? DirectPairKey { get; set; }
+
+    public DateTime? LastMessageAt { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
 

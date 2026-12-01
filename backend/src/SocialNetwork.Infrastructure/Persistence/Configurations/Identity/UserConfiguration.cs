@@ -14,5 +14,8 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(x => x.Username).HasMaxLength(100).IsRequired();
         builder.HasIndex(x => x.Username).IsUnique();
         builder.Property(x => x.PasswordHash).IsRequired();
+        builder.Property(x => x.LastSeenAtUtc).HasColumnType("timestamp with time zone");
+        builder.Property(x => x.GlobalRole).HasMaxLength(20).IsRequired().HasDefaultValue("USER");
+        builder.Property(x => x.SuspendedUntil).HasColumnType("timestamp with time zone");
     }
 }

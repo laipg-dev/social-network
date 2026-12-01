@@ -11,6 +11,8 @@ public class ModerationActionConfiguration : IEntityTypeConfiguration<Moderation
         builder.HasKey(x => x.Id);
         builder.Property(x => x.ActionType).HasMaxLength(50).IsRequired();
         builder.Property(x => x.Note).HasMaxLength(2000);
+        builder.Property(x => x.PreviousState).HasMaxLength(100);
+        builder.Property(x => x.NewState).HasMaxLength(100);
         builder.HasOne(x => x.Report).WithMany(x => x.Actions).HasForeignKey(x => x.ReportId).OnDelete(DeleteBehavior.Cascade);
         builder.HasOne(x => x.Moderator).WithMany().HasForeignKey(x => x.ModeratorId).OnDelete(DeleteBehavior.Restrict);
     }

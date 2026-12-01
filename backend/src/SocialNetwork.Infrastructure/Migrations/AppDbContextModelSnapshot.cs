@@ -332,14 +332,14 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<DateTime?>("QuarantinedAt")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<Guid?>("ParentCommentId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("PostId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("QuarantinedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -369,6 +369,9 @@ namespace SocialNetwork.Infrastructure.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("QuarantinedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Type")
@@ -439,6 +442,10 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("LegacyUrl")
+                        .HasColumnType("text")
+                        .HasColumnName("LegacyUrl");
+
                     b.Property<string>("MediaType")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -449,9 +456,6 @@ namespace SocialNetwork.Infrastructure.Migrations
 
                     b.Property<Guid>("PostId")
                         .HasColumnType("uuid");
-
-                    b.Property<string>("LegacyUrl")
-                        .HasColumnType("text");
 
                     b.Property<string>("StorageKey")
                         .HasMaxLength(256)
@@ -473,6 +477,9 @@ namespace SocialNetwork.Infrastructure.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("QuarantinedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Type")
@@ -655,15 +662,28 @@ namespace SocialNetwork.Infrastructure.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<string>("GlobalRole")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("USER");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
                     b.Property<bool>("IsEmailVerified")
                         .HasColumnType("boolean");
 
+                    b.Property<DateTime?>("LastSeenAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("PasswordHash")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<DateTime?>("SuspendedUntil")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -738,6 +758,13 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("DirectPairKey")
+                        .HasMaxLength(73)
+                        .HasColumnType("character varying(73)");
+
+                    b.Property<DateTime?>("LastMessageAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Name")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -752,6 +779,9 @@ namespace SocialNetwork.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("DirectPairKey")
+                        .IsUnique();
+
                     b.ToTable("Conversations");
                 });
 
@@ -765,6 +795,16 @@ namespace SocialNetwork.Infrastructure.Migrations
 
                     b.Property<DateTime>("JoinedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LastReadAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("MEMBER");
 
                     b.HasKey("ConversationId", "UserId");
 
@@ -847,6 +887,68 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.ToTable("DirectMessageAttachments");
                 });
 
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.GroupCall", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LiveKitRoomName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConversationId")
+                        .IsUnique()
+                        .HasFilter("\"Status\" = 'ACTIVE'");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.ToTable("GroupCalls");
+                });
+
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.GroupCallParticipant", b =>
+                {
+                    b.Property<Guid>("CallId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("JoinedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LeftAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("CallId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("CallId", "LeftAt");
+
+                    b.ToTable("GroupCallParticipants");
+                });
+
             modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.MessageReaction", b =>
                 {
                     b.Property<Guid>("MessageId")
@@ -886,6 +988,9 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("QuarantinedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("ReplyToMessageId")
                         .HasColumnType("uuid");
 
@@ -902,9 +1007,9 @@ namespace SocialNetwork.Infrastructure.Migrations
 
                     b.HasIndex("ReplyToMessageId");
 
-                    b.HasIndex("RoomId");
-
                     b.HasIndex("SenderId");
+
+                    b.HasIndex("RoomId", "CreatedAt", "Id");
 
                     b.ToTable("RoomMessages");
                 });
@@ -933,8 +1038,11 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Property<Guid>("RoomMessageId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("StorageKey")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
                     b.Property<string>("Url")
-                        .IsRequired()
                         .HasColumnType("text");
 
                     b.HasKey("Id");
@@ -942,6 +1050,91 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.HasIndex("RoomMessageId");
 
                     b.ToTable("RoomMessageAttachments");
+                });
+
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.RoomMessagePin", b =>
+                {
+                    b.Property<Guid>("RoomId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("PinnedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("PinnedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("QuarantinedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("RoomId", "MessageId");
+
+                    b.HasIndex("MessageId");
+
+                    b.HasIndex("PinnedById");
+
+                    b.HasIndex("RoomId", "RemovedAt", "QuarantinedAt");
+
+                    b.ToTable("RoomMessagePins");
+                });
+
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.RoomMessageReaction", b =>
+                {
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("QuarantinedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("MessageId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("MessageId", "QuarantinedAt");
+
+                    b.ToTable("RoomMessageReactions");
+                });
+
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.RoomReadState", b =>
+                {
+                    b.Property<Guid>("RoomId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("LastReadCreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("LastReadMessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("RoomId", "UserId");
+
+                    b.HasIndex("LastReadMessageId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("RoomReadStates");
                 });
 
             modelBuilder.Entity("SocialNetwork.Domain.Moderation.Entities.CommunityBan", b =>
@@ -983,6 +1176,40 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.ToTable("CommunityBans");
                 });
 
+            modelBuilder.Entity("SocialNetwork.Domain.Moderation.Entities.GlobalRoleChange", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("NewRole")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("PreviousRole")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("TargetUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActorId");
+
+                    b.HasIndex("TargetUserId", "CreatedAt");
+
+                    b.ToTable("GlobalRoleChanges");
+                });
+
             modelBuilder.Entity("SocialNetwork.Domain.Moderation.Entities.ModerationAction", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1000,9 +1227,17 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Property<Guid>("ModeratorId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("NewState")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<string>("Note")
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("PreviousState")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<Guid>("ReportId")
                         .HasColumnType("uuid");
@@ -1022,6 +1257,9 @@ namespace SocialNetwork.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("AssignedModeratorId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1036,6 +1274,10 @@ namespace SocialNetwork.Infrastructure.Migrations
 
                     b.Property<Guid>("ReporterId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("ResolutionDetails")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
 
                     b.Property<DateTime?>("ResolvedAt")
                         .HasColumnType("timestamp with time zone");
@@ -1053,11 +1295,20 @@ namespace SocialNetwork.Infrastructure.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("ReporterId");
+                    b.HasIndex("AssignedModeratorId");
+
+                    b.HasIndex("Status", "CreatedAt");
 
                     b.HasIndex("TargetType", "TargetId");
+
+                    b.HasIndex("ReporterId", "TargetType", "TargetId")
+                        .IsUnique()
+                        .HasFilter("\"Status\" IN ('PENDING', 'UNDER_REVIEW', 'ESCALATED')");
 
                     b.ToTable("Reports");
                 });
@@ -1078,6 +1329,10 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("DeduplicationKey")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<bool>("IsRead")
                         .HasColumnType("boolean");
 
@@ -1090,6 +1345,9 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Property<string>("ReferenceType")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
+
+                    b.Property<DateTime?>("SuppressedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Title")
                         .HasMaxLength(200)
@@ -1107,9 +1365,64 @@ namespace SocialNetwork.Infrastructure.Migrations
 
                     b.HasIndex("ActorId");
 
+                    b.HasIndex("DeduplicationKey")
+                        .IsUnique();
+
+                    b.HasIndex("UserId", "CreatedAt");
+
+                    b.HasIndex("ReferenceType", "ReferenceId", "SuppressedAt");
+
                     b.HasIndex("UserId", "IsRead", "CreatedAt");
 
                     b.ToTable("Notifications");
+                });
+
+            modelBuilder.Entity("SocialNetwork.Domain.Notification.Entities.RealtimeOutboxMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DispatchedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime?>("NextAttemptAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ProcessingUntilUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RecipientUserIdsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DispatchedAtUtc", "ProcessingUntilUtc", "NextAttemptAtUtc", "CreatedAtUtc");
+
+                    b.ToTable("RealtimeOutboxMessages");
                 });
 
             modelBuilder.Entity("SocialNetwork.Domain.Communities.Entities.Community", b =>
@@ -1517,6 +1830,38 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Navigation("DirectMessage");
                 });
 
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.GroupCall", b =>
+                {
+                    b.HasOne("SocialNetwork.Domain.Messaging.Entities.Conversation", null)
+                        .WithMany()
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("SocialNetwork.Domain.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.GroupCallParticipant", b =>
+                {
+                    b.HasOne("SocialNetwork.Domain.Messaging.Entities.GroupCall", "Call")
+                        .WithMany("Participants")
+                        .HasForeignKey("CallId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("SocialNetwork.Domain.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Call");
+                });
+
             modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.MessageReaction", b =>
                 {
                     b.HasOne("SocialNetwork.Domain.Messaging.Entities.DirectMessage", "Message")
@@ -1573,6 +1918,72 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Navigation("RoomMessage");
                 });
 
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.RoomMessagePin", b =>
+                {
+                    b.HasOne("SocialNetwork.Domain.Messaging.Entities.RoomMessage", "Message")
+                        .WithMany()
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("SocialNetwork.Domain.Identity.Entities.User", "PinnedBy")
+                        .WithMany()
+                        .HasForeignKey("PinnedById")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("SocialNetwork.Domain.Communities.Entities.Room", "Room")
+                        .WithMany()
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Message");
+
+                    b.Navigation("PinnedBy");
+
+                    b.Navigation("Room");
+                });
+
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.RoomMessageReaction", b =>
+                {
+                    b.HasOne("SocialNetwork.Domain.Messaging.Entities.RoomMessage", "Message")
+                        .WithMany("Reactions")
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("SocialNetwork.Domain.Identity.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Message");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.RoomReadState", b =>
+                {
+                    b.HasOne("SocialNetwork.Domain.Messaging.Entities.RoomMessage", null)
+                        .WithMany()
+                        .HasForeignKey("LastReadMessageId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("SocialNetwork.Domain.Communities.Entities.Room", null)
+                        .WithMany()
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("SocialNetwork.Domain.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("SocialNetwork.Domain.Moderation.Entities.CommunityBan", b =>
                 {
                     b.HasOne("SocialNetwork.Domain.Identity.Entities.User", "BannedBy")
@@ -1600,6 +2011,25 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("SocialNetwork.Domain.Moderation.Entities.GlobalRoleChange", b =>
+                {
+                    b.HasOne("SocialNetwork.Domain.Identity.Entities.User", "Actor")
+                        .WithMany()
+                        .HasForeignKey("ActorId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("SocialNetwork.Domain.Identity.Entities.User", "TargetUser")
+                        .WithMany()
+                        .HasForeignKey("TargetUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Actor");
+
+                    b.Navigation("TargetUser");
+                });
+
             modelBuilder.Entity("SocialNetwork.Domain.Moderation.Entities.ModerationAction", b =>
                 {
                     b.HasOne("SocialNetwork.Domain.Identity.Entities.User", "Moderator")
@@ -1621,6 +2051,11 @@ namespace SocialNetwork.Infrastructure.Migrations
 
             modelBuilder.Entity("SocialNetwork.Domain.Moderation.Entities.Report", b =>
                 {
+                    b.HasOne("SocialNetwork.Domain.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("AssignedModeratorId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("SocialNetwork.Domain.Identity.Entities.User", "Reporter")
                         .WithMany()
                         .HasForeignKey("ReporterId")
@@ -1738,9 +2173,16 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Navigation("Replies");
                 });
 
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.GroupCall", b =>
+                {
+                    b.Navigation("Participants");
+                });
+
             modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.RoomMessage", b =>
                 {
                     b.Navigation("Attachments");
+
+                    b.Navigation("Reactions");
 
                     b.Navigation("Replies");
                 });

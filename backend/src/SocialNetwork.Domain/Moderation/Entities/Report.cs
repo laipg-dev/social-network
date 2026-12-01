@@ -15,6 +15,9 @@ public class Report
     public string? Description { get; set; }
 
     public string Status { get; set; } = "PENDING";
+    public Guid? AssignedModeratorId { get; set; }
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    public string? ResolutionDetails { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? ResolvedAt { get; set; }

@@ -29,10 +29,12 @@ public interface IRoomRepository
 
     Task AddAsync(
         Room room,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 
     Task UpdateAsync(
         Room room,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 
     Task SaveChangesAsync(
@@ -40,5 +42,6 @@ public interface IRoomRepository
 
     Task DeleteAsync(
         Room room,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 }

@@ -5,12 +5,13 @@ using SocialNetwork.Application.Identity.Auth.Requests;
 using SocialNetwork.Application.Identity.Auth.Responses;
 using SocialNetwork.Application.Common.Interfaces;
 using Microsoft.AspNetCore.RateLimiting;
+using SocialNetwork.Application.Common.Realtime;
 
 namespace SocialNetwork.Api.Controllers;
 
 [ApiController]
 [Route("api/auth")]
-public sealed class AuthController(IAuthService authService, ICurrentUser currentUser) : ControllerBase
+public sealed class AuthController(IAuthService authService, ICurrentUser currentUser, IRealtimeAccessRevoker realtimeRevoker) : ControllerBase
 {
     [HttpPost("register")]
     [EnableRateLimiting("auth-sensitive")]
@@ -59,7 +60,9 @@ public sealed class AuthController(IAuthService authService, ICurrentUser curren
     public async Task<IActionResult> Logout(
         RefreshRequest request, CancellationToken cancellationToken)
     {
-        await authService.LogoutAsync(request.RefreshToken, cancellationToken);
+        var userId = await authService.LogoutAsync(request.RefreshToken, cancellationToken);
+        if (userId is Guid revokedUserId) await realtimeRevoker.RevokeUserAsync(revokedUserId, cancellationToken);
+        else if (currentUser.IsAuthenticated) await realtimeRevoker.RevokeUserAsync(currentUser.UserId, cancellationToken);
         return NoContent();
     }
 
@@ -103,7 +106,8 @@ public sealed class AuthController(IAuthService authService, ICurrentUser curren
     public async Task<IActionResult> ConfirmPasswordReset(
         ResetPasswordRequest request, CancellationToken cancellationToken)
     {
-        await authService.ResetPasswordAsync(request.Token, request.Password, cancellationToken);
+        var userId = await authService.ResetPasswordAsync(request.Token, request.Password, cancellationToken);
+        await realtimeRevoker.RevokeUserAsync(userId, cancellationToken);
         return NoContent();
     }
 
@@ -112,6 +116,7 @@ public sealed class AuthController(IAuthService authService, ICurrentUser curren
     public async Task<IActionResult> ChangePassword(ChangePasswordRequest request, CancellationToken cancellationToken)
     {
         await authService.ChangePasswordAsync(currentUser.UserId, request.CurrentPassword, request.NewPassword, cancellationToken);
+        await realtimeRevoker.RevokeUserAsync(currentUser.UserId, cancellationToken);
         return NoContent();
     }
 }

@@ -145,19 +145,25 @@ public class CommunityRepository : ICommunityRepository
         Community community,
         CancellationToken cancellationToken = default)
     {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await CommunityTransactionLock.AcquireAsync(_dbContext, community.Id, cancellationToken);
         // Chỉ đánh dấu entity gốc để không vô tình update cả Owner/Profile.
         _dbContext.Entry(community).State = EntityState.Modified;
 
         await _dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     public async Task DeleteAsync(
         Community community,
         CancellationToken cancellationToken = default)
     {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await CommunityTransactionLock.AcquireAsync(_dbContext, community.Id, cancellationToken);
         _dbContext.Communities.Remove(community);
 
         await _dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     private static string EscapeLikePattern(string value)

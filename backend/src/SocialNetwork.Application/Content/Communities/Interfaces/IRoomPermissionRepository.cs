@@ -12,11 +12,13 @@ public interface IRoomPermissionRepository
         Guid roomId,
         Guid roleId,
         IReadOnlyCollection<(Guid PermissionId, bool IsAllowed)> overrides,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 
     Task RemoveOverrideAsync(
         Guid roomId,
         Guid roleId,
         Guid permissionId,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 }

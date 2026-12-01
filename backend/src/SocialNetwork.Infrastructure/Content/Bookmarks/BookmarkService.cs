@@ -16,18 +16,18 @@ public sealed class BookmarkService(AppDbContext dbContext, IPostAccessService p
         CancellationToken cancellationToken)
     {
         await postAccess.EnsureCanViewAsync(postId,userId,cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await LockCommunityAndRecheckAsync(postId, userId, cancellationToken);
 
-        var bookmark = await dbContext.Bookmarks
-            .SingleOrDefaultAsync(item => item.PostId == postId && item.UserId == userId, cancellationToken);
-        if (bookmark is null)
-        {
-            dbContext.Bookmarks.Add(new Bookmark
-            {
-                PostId = postId,
-                UserId = userId
-            });
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
+        // A read-then-insert races when two tabs save the same post at once.
+        // Let the composite primary key arbitrate atomically so both requests
+        // remain idempotent instead of surfacing a duplicate-key error.
+        await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "Bookmarks" ("UserId", "PostId", "CreatedAt")
+            VALUES ({userId}, {postId}, {DateTime.UtcNow})
+            ON CONFLICT ("UserId", "PostId") DO NOTHING
+            """, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return true;
     }
@@ -38,14 +38,14 @@ public sealed class BookmarkService(AppDbContext dbContext, IPostAccessService p
         CancellationToken cancellationToken)
     {
         await postAccess.EnsureCanViewAsync(postId,userId,cancellationToken);
-
-        var bookmark = await dbContext.Bookmarks
-            .SingleOrDefaultAsync(item => item.PostId == postId && item.UserId == userId, cancellationToken);
-        if (bookmark is not null)
-        {
-            dbContext.Bookmarks.Remove(bookmark);
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await LockCommunityAndRecheckAsync(postId, userId, cancellationToken);
+        // A direct delete makes concurrent removals idempotent even when both
+        // requests observed the row before either delete committed.
+        await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            DELETE FROM "Bookmarks" WHERE "UserId" = {userId} AND "PostId" = {postId}
+            """, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return false;
     }
@@ -104,6 +104,18 @@ public sealed class BookmarkService(AppDbContext dbContext, IPostAccessService p
                 post => post.Id == postId && post.Status == "ACTIVE",
                 cancellationToken))
             throw new NotFoundException("Post", postId);
+    }
+
+    private async Task LockCommunityAndRecheckAsync(Guid postId, Guid userId, CancellationToken cancellationToken)
+    {
+        var communityId = await dbContext.Posts.AsNoTracking().Where(post => post.Id == postId)
+            .Select(post => post.CommunityId).SingleOrDefaultAsync(cancellationToken);
+        // CommunityId is nullable, so test existence separately when null is returned.
+        if (communityId is null && !await dbContext.Posts.AnyAsync(post => post.Id == postId, cancellationToken))
+            throw new NotFoundException("Post", postId);
+        if (communityId is Guid id)
+            await CommunityTransactionLock.AcquireAsync(dbContext, id, cancellationToken);
+        await postAccess.EnsureCanViewAsync(postId, userId, cancellationToken);
     }
 
     private static PostResponse Map(Post post) => new()

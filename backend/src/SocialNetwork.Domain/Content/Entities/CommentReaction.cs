@@ -10,6 +10,7 @@ public class CommentReaction
     public string Type { get; set; } = "LIKE";
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? QuarantinedAt { get; set; }
 
     public Comment Comment { get; set; } = null!;
     public User User { get; set; } = null!;

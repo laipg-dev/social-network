@@ -1301,3 +1301,54 @@ Database
 **Không làm lại những gì foundation đã setup sẵn. Giữ cùng cấu trúc và
 convention để 4 module có thể phát triển độc lập nhưng vẫn đồng nhất
 trong một backend.**
+# Group Voice Calls (P1.4)
+
+Backend voice-call signaling uses the existing group conversation membership and `/hubs/realtime` SignalR hub. Audio transport is provided by a self-hosted LiveKit SFU; the API issues short-lived participant JWTs after checking current group membership.
+
+## Local LiveKit
+
+Set `LiveKit__Url`, `LiveKit__ApiKey`, and `LiveKit__ApiSecret` in the API environment (or `.env` when launching the API through an environment loader). `.env.example` has development values; replace the secret outside local development. `docker compose up -d livekit` starts the dev server on WebSocket port 7880, TCP RTC port 7881, and UDP RTC port 7882. For deployment, configure TLS/WSS, public RTC ports, firewall/NAT and a production LiveKit configuration; this compose service is for local development only. The API uses the LiveKit HTTP/Twirp `CreateRoom` endpoint and never returns the API secret.
+
+Apply the additive database migration with `dotnet ef database update --project backend/src/SocialNetwork.Infrastructure --startup-project backend/src/SocialNetwork.Api` after reviewing the target connection string. It creates `GroupCalls` and `GroupCallParticipants`; it does not alter or delete existing data.
+
+## API and realtime
+
+All routes require the existing bearer authentication and membership in a GROUP conversation:
+
+- `POST /api/groups/{groupId}/calls` starts a call, returns a short-lived LiveKit token and emits `GroupCallStarted`.
+- `GET /api/groups/{groupId}/calls/active` returns the active call and participants (204 if none).
+- `GET /api/groups/{groupId}/calls/{callId}` returns call details and active participants.
+- `POST /api/groups/{groupId}/calls/join` joins an active call, issues a token and emits `GroupCallParticipantJoined` / `GroupCallIncoming`.
+- `POST /api/groups/{groupId}/calls/leave` leaves; the last participant ends the session.
+- `POST /api/groups/{groupId}/calls/end` ends the call for its creator or a group OWNER/ADMIN.
+
+Events are sent to existing SignalR group `direct_conversation:{groupId:N}`. Clients must subscribe to that resource via `SubscribeResource("DIRECT_CONVERSATION", groupId)`. Events: `GroupCallStarted`, `GroupCallIncoming`, `GroupCallParticipantJoined`, `GroupCallParticipantLeft`, and `GroupCallEnded`. SignalR disconnect marks that user's participant rows as left once their last backend SignalR connection closes.
+
+LiveKit JWTs expire after 15 minutes and allow joining only the server-selected room, publishing microphone audio and subscribing. Clients should refresh by rejoining through the API when a token expires. Removing a user from the app group prevents future token issuance; existing LiveKit JWTs remain usable until expiry, so configure a short token TTL and integrate LiveKit participant removal/webhooks for immediate revocation in a production deployment. The current in-memory SignalR connection registry is single-instance; multi-instance deployments need a SignalR backplane and distributed connection registry. PostgreSQL's partial unique index and transaction advisory lock prevent duplicate active calls within a group.
+
+This implements backend lifecycle, authorization, persistence, room provisioning and signaling. A frontend/WebRTC client still needs to use the returned LiveKit URL/token, capture microphone audio, publish/subscribe tracks, handle events and token expiry. No end-to-end audio call is claimed or verified here.
+
+## User presence (P1.5)
+
+Presence extends the existing `/hubs/realtime` hub and connection registry. The first authenticated connection emits an online transition; more tabs do not duplicate it. Only the last disconnect/expiry/revocation updates `Users.LastSeenAtUtc` (UTC) and emits offline. Presence is separate from voice-call participant state. There is no Away state because no activity/idle signal currently exists.
+
+Authenticated REST routes:
+
+- `GET /api/presence/{userId}` returns one authorized user's status (404 when not visible).
+- `POST /api/presence/batch` with `{ "userIds": ["..."] }` returns authorized matches only; maximum 100 IDs.
+- `GET /api/presence/friends` returns accepted friends (maximum 100).
+- `GET /api/presence/conversations/{conversationId}` returns visible members after verifying the requester is a member.
+
+Visibility is allowed to an accepted friend or a current member of a shared direct/group conversation. A block in either direction suppresses presence. Anonymous viewers may see public profile fields but cannot query presence. No separate privacy setting exists, so this is the default policy. `UserPresence` payloads contain `userId`, `isOnline`, and `lastSeenAtUtc` (null while online). SignalR transition events `UserPresenceChanged`, `UserOnline`, `UserOffline`, and `UserLastSeenUpdated` are sent only to currently authorized friends/conversation members; connection IDs are never included.
+
+Apply the additive Last Seen migration with `dotnet ef database update --project backend/src/SocialNetwork.Infrastructure --startup-project backend/src/SocialNetwork.Api`. Connection state remains in-memory; after process restart, existing sessions must reconnect and accurate cross-instance online state is unavailable. Multi-instance deployment requires distributed connection/presence state and a SignalR backplane. This feature was build-verified, not runtime-verified against live SignalR clients.
+
+## Notification Center (P1.6)
+
+The existing `Notifications` table and realtime outbox are extended through a shared `INotificationService`. Notification rows and `NotificationCreated`/unread-count outbox rows are written inside the caller's database transaction (or a service-owned transaction when invoked outside one). Notification creation uses a unique nullable deduplication key with PostgreSQL `ON CONFLICT DO NOTHING`, so retrying the same logical event does not create a second row or delivery event. Realtime delivery is best-effort/at-least-once through the outbox; clients should deduplicate using the event ID. Offline users retain the persistent notification and can fetch it later.
+
+Notification integrations include received/accepted friend requests; first post/comment reactions; post comments and replies; group creation/add, member removal, and role changes; and existing room-message mentions/replies, now routed through the shared service. Direct messages remain covered by conversation realtime/read-state behavior to avoid one notification per message. Group voice calls continue using their call events without duplicate persistent alerts. No separate moderation alert was added because existing moderation actions do not currently expose a user-facing notification policy.
+
+Authenticated APIs: `GET /api/notifications?page=1&pageSize=20&unreadOnly=true`, `GET /api/notifications/unread-count`, `GET /api/notifications/{id}`, `PATCH /api/notifications/{id}/read` (legacy PUT remains supported), `PATCH /api/notifications/read-all` (legacy PUT remains supported), and `DELETE /api/notifications/{id}`. All reads and mutations are scoped to the authenticated recipient; unavailable/other-user IDs return 404. Mark-read, read-all and delete operations publish `NotificationRead`, `NotificationDeleted` and/or `UnreadNotificationCountChanged` to that user's active SignalR connections. Creation publishes durable `NotificationCreated` and unread-count delta events through the existing outbox.
+
+Migration `20261130140000_P16NotificationCenter` adds a nullable unique `DeduplicationKey` and a recipient/date index. Apply with the existing EF migration command after reviewing the database connection; it was not applied here. History and unread counts suppress notifications for blocked actors and revalidate room/post/comment references against current deletion, quarantine, ban and membership state. A client can retrieve missed events from REST after reconnect. This implementation was build-verified only, not runtime-verified against PostgreSQL/SignalR clients.

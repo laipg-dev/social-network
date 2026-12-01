@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using SocialNetwork.Application.Common.Interfaces;
+using SocialNetwork.Application.Common.Realtime;
 using SocialNetwork.Application.Content.Communities.Interfaces;
 using SocialNetwork.Application.Content.Communities.Requests;
 
@@ -14,15 +15,18 @@ public class CommunityMembersController : ControllerBase
     private readonly ICommunityMemberService _memberService;
     private readonly ICommunityRoleService _roleService;
     private readonly ICurrentUser _currentUser;
+    private readonly IRealtimeAccessRevoker _realtimeRevoker;
 
     public CommunityMembersController(
         ICommunityMemberService memberService,
         ICommunityRoleService roleService,
-        ICurrentUser currentUser)
+        ICurrentUser currentUser,
+        IRealtimeAccessRevoker realtimeRevoker)
     {
         _memberService = memberService;
         _roleService = roleService;
         _currentUser = currentUser;
+        _realtimeRevoker = realtimeRevoker;
     }
 
     [HttpGet]
@@ -90,6 +94,7 @@ public class CommunityMembersController : ControllerBase
             _currentUser.UserId,
             communityId,
             cancellationToken);
+        await _realtimeRevoker.RevokeUserResourceAsync(_currentUser.UserId, "COMMUNITY", communityId, cancellationToken);
 
         return NoContent();
     }
@@ -135,6 +140,7 @@ public class CommunityMembersController : ControllerBase
             communityId,
             userId,
             cancellationToken);
+        await _realtimeRevoker.RevokeUserResourceAsync(userId, "COMMUNITY", communityId, cancellationToken);
 
         return NoContent();
     }
@@ -152,6 +158,7 @@ public class CommunityMembersController : ControllerBase
             userId,
             request,
             cancellationToken);
+        if (result.Status == "LEFT") await _realtimeRevoker.RevokeUserResourceAsync(userId, "COMMUNITY", communityId, cancellationToken);
 
         return Ok(result);
     }
@@ -169,6 +176,7 @@ public class CommunityMembersController : ControllerBase
             userId,
             request,
             cancellationToken);
+        await _realtimeRevoker.RevokeUserResourceAsync(userId, "COMMUNITY", communityId, cancellationToken);
 
         return Ok(result);
     }

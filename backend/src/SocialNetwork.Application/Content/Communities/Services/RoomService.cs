@@ -173,7 +173,7 @@ public class RoomService : IRoomService
             });
         }
 
-        await _roomRepository.AddAsync(room, cancellationToken);
+        await _roomRepository.AddAsync(room, currentUserId, cancellationToken);
 
         return ToResponse(
             room,
@@ -223,7 +223,7 @@ public class RoomService : IRoomService
         room.Position = request.Position;
         room.UpdatedAt = DateTime.UtcNow;
 
-        await _roomRepository.UpdateAsync(room, cancellationToken);
+        await _roomRepository.UpdateAsync(room, currentUserId, cancellationToken);
 
         var memberCount = await _roomRepository.GetMemberCountAsync(
             roomId,
@@ -263,7 +263,7 @@ public class RoomService : IRoomService
             room.Status = status;
             room.UpdatedAt = DateTime.UtcNow;
 
-            await _roomRepository.UpdateAsync(room, cancellationToken);
+            await _roomRepository.UpdateAsync(room, currentUserId, cancellationToken);
         }
 
         var memberCount = await _roomRepository.GetMemberCountAsync(
@@ -312,6 +312,7 @@ public class RoomService : IRoomService
 
         await _roomRepository.DeleteAsync(
             room,
+            currentUserId,
             cancellationToken);
     }
 
