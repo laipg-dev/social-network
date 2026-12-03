@@ -80,6 +80,7 @@ builder.Services.AddScoped<
     IRealtimeNotifier,
     SignalRRealtimeNotifier>();
 builder.Services.AddHostedService<RealtimeConnectionExpiryService>();
+builder.Services.AddHostedService<PrivateCallExpiryService>();
 builder.Services.AddScoped<IRealtimeAccessRevoker, SignalRRealtimeAccessRevoker>();
     
     builder.Services.AddScoped<IPostService, PostService>();

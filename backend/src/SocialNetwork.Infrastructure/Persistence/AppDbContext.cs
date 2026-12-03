@@ -41,6 +41,8 @@ public class AppDbContext : DbContext
     public DbSet<Conversation> Conversations => Set<Conversation>();
     public DbSet<GroupCall> GroupCalls => Set<GroupCall>();
     public DbSet<GroupCallParticipant> GroupCallParticipants => Set<GroupCallParticipant>();
+    public DbSet<PrivateCall> PrivateCalls => Set<PrivateCall>();
+    public DbSet<VoiceSession> VoiceSessions => Set<VoiceSession>();
     public DbSet<ConversationMember> ConversationMembers => Set<ConversationMember>();
     public DbSet<DirectMessage> DirectMessages => Set<DirectMessage>();
     public DbSet<RoomMessage> RoomMessages => Set<RoomMessage>();

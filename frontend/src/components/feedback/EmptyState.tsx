@@ -1,0 +1,2 @@
+import type { ReactNode } from 'react'
+export function EmptyState({ icon, title, description }: { icon?: ReactNode; title: string; description: string }) { return <div className="flex flex-col items-center px-6 py-12 text-center"><div className="mb-4 rounded-2xl bg-primary/8 p-3 text-primary">{icon}</div><h3 className="font-semibold text-foreground">{title}</h3><p className="mt-1 max-w-sm text-sm leading-6 text-muted-foreground">{description}</p></div> }

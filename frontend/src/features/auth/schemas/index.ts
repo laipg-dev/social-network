@@ -1,0 +1,5 @@
+import { z } from 'zod'
+export const loginSchema = z.object({ email: z.email().max(255), password: z.string().min(1).max(128) })
+export const registerSchema = z.object({ email: z.email().max(255), username: z.string().trim().min(3).max(100), displayName: z.string().max(100), password: z.string().min(8).max(128), confirmPassword: z.string() }).refine((value) => value.password === value.confirmPassword, { path: ['confirmPassword'], message: 'Passwords do not match.' })
+export const profileSchema = z.object({ username: z.string().trim().min(3).max(100), displayName: z.string().max(100), bio: z.string().max(1000), avatarUrl: z.union([z.literal(''), z.url().max(500)]), coverUrl: z.union([z.literal(''), z.url().max(500)]), dateOfBirth: z.string() })
+export const passwordSchema = z.object({ currentPassword: z.string().min(1), newPassword: z.string().min(8).max(128), confirmPassword: z.string() }).refine((value) => value.newPassword === value.confirmPassword, { path: ['confirmPassword'], message: 'Passwords do not match.' })

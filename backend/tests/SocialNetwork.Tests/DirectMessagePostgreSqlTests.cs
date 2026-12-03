@@ -63,6 +63,38 @@ public sealed class DirectMessagePostgreSqlTests
     }
 
     [M5PostgreSqlFact]
+    public async Task ConversationListingTranslatesOnPostgresAndPreservesSummariesAndFiltering()
+    {
+        await using var fx = await Fixture.CreateAsync(Connection!);
+        var (alice, bob, carol) = await fx.SeedUsersAsync();
+        var service = fx.Service("listing-postgres");
+        var olderDirect = await service.GetOrCreateConversationAsync(alice, bob, default);
+        var newerDirect = await service.GetOrCreateConversationAsync(alice, carol, default);
+        var group = await service.CreateGroupAsync(alice, new CreateGroupConversationRequest("Listing group", [bob, carol]), default);
+
+        await service.SendAsync(bob, olderDirect, "older preview", default);
+        await service.SendAsync(carol, newerDirect, "newer preview", default);
+        await service.SendAsync(bob, group.Id, "group preview", default);
+
+        var beforeRead = await fx.Service("listing-before-read").ListConversationsAsync(alice, default);
+        Assert.Equal(new[] { group.Id, newerDirect, olderDirect }, beforeRead.Select(x => x.Id));
+        Assert.Equal("newer preview", beforeRead[1].LastMessage);
+        Assert.Equal(1, beforeRead[1].UnreadCount);
+        Assert.Equal("group preview", beforeRead[0].LastMessage);
+        Assert.Equal(1, beforeRead[0].UnreadCount);
+        Assert.Equal(3, beforeRead[0].MemberCount);
+
+        var blockDb = fx.Context("listing-block");
+        blockDb.UserBlocks.Add(new UserBlock { BlockerId = alice, BlockedId = carol });
+        await blockDb.SaveChangesAsync();
+        var afterBlock = await fx.Service("listing-after-block").ListConversationsAsync(alice, default);
+        Assert.Equal(new[] { group.Id, olderDirect }, afterBlock.Select(x => x.Id));
+        Assert.Equal(olderDirect, (await fx.Service("listing-get").GetConversationAsync(alice, olderDirect, default)).Id);
+        await Assert.ThrowsAsync<NotFoundException>(() => fx.Service("listing-get-blocked").GetConversationAsync(alice, newerDirect, default));
+        Assert.Empty(await fx.Service("listing-empty").ListConversationsAsync(Guid.NewGuid(), default));
+    }
+
+    [M5PostgreSqlFact]
     public async Task ConversationMessageHistoryReadStateAndOutboxPersistForParticipants()
     {
         await using var fx = await Fixture.CreateAsync(Connection!);
@@ -112,6 +144,68 @@ public sealed class DirectMessagePostgreSqlTests
         var beforeInvalid = await fx.Context("invalid-count").DirectMessages.CountAsync();
         await Assert.ThrowsAsync<ValidationException>(() => fx.Service("invalid-send").SendAsync(alice, id1, "  ", default));
         Assert.Equal(beforeInvalid, await fx.Context("invalid-check").DirectMessages.CountAsync());
+    }
+
+    [M5PostgreSqlFact]
+    public async Task DirectMessageDeletionAllowsBeforeBoundaryAndRejectsAtOrAfterFifteenMinutes()
+    {
+        await using var fx = await Fixture.CreateAsync(Connection!);
+        var (alice, bob, _) = await fx.SeedUsersAsync();
+        var conversationId = await fx.Service("delete-window-conversation").GetOrCreateConversationAsync(alice, bob, default);
+        var service = fx.Service("delete-window");
+        var recent = await service.SendAsync(alice, conversationId, "recent", default);
+        await service.DeleteAsync(alice, recent.Id, default);
+
+        var boundary = await service.SendAsync(alice, conversationId, "boundary", default);
+        var older = await service.SendAsync(alice, conversationId, "older", default);
+        var createdUtc = DateTime.UtcNow;
+        await fx.Context("set-delete-boundary").DirectMessages.Where(x => x.Id == boundary.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.CreatedAt, createdUtc.AddMinutes(-15)));
+        await fx.Context("set-delete-old").DirectMessages.Where(x => x.Id == older.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.CreatedAt, createdUtc.AddMinutes(-15).AddTicks(-1)));
+
+        await Assert.ThrowsAsync<BusinessRuleException>(() => fx.Service("delete-at-boundary").DeleteAsync(alice, boundary.Id, default));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => fx.Service("delete-after-boundary").DeleteAsync(alice, older.Id, default));
+        Assert.Null((await fx.Context("boundary-preserved").DirectMessages.AsNoTracking().SingleAsync(x => x.Id == boundary.Id)).DeletedAt);
+        Assert.Null((await fx.Context("old-preserved").DirectMessages.AsNoTracking().SingleAsync(x => x.Id == older.Id)).DeletedAt);
+        Assert.NotNull((await fx.Context("recent-deleted").DirectMessages.AsNoTracking().SingleAsync(x => x.Id == recent.Id)).DeletedAt);
+    }
+
+    [M5PostgreSqlFact]
+    public async Task ConcurrentDirectMessageDeletionProducesOneTombstoneAndOneRealtimeEvent()
+    {
+        await using var fx = await Fixture.CreateAsync(Connection!);
+        var (alice, bob, _) = await fx.SeedUsersAsync();
+        var conversationId = await fx.Service("concurrent-delete-conversation").GetOrCreateConversationAsync(alice, bob, default);
+        var message = await fx.Service("concurrent-delete-send").SendAsync(alice, conversationId, "delete once", default);
+        await Task.WhenAll(
+            fx.Service("concurrent-delete-a").DeleteAsync(alice, message.Id, default),
+            fx.Service("concurrent-delete-b").DeleteAsync(alice, message.Id, default));
+        Assert.NotNull((await fx.Context("concurrent-delete-state").DirectMessages.AsNoTracking().SingleAsync(x => x.Id == message.Id)).DeletedAt);
+        Assert.Equal(1, await fx.Context("concurrent-delete-event").RealtimeOutboxMessages.CountAsync(x =>
+            x.EventType == "DirectMessageDeleted" && x.PayloadJson.Contains(message.Id.ToString())));
+    }
+
+    [M5PostgreSqlFact]
+    public async Task DirectMessageDeletionRejectsOtherParticipantAndRetryKeepsBothRecipientsUpdatedOnce()
+    {
+        await using var fx = await Fixture.CreateAsync(Connection!);
+        var (alice, bob, _) = await fx.SeedUsersAsync();
+        var conversationId = await fx.Service("delete-authorization-conversation").GetOrCreateConversationAsync(alice, bob, default);
+        var message = await fx.Service("delete-authorization-send").SendAsync(alice, conversationId, "sender only", default);
+
+        await Assert.ThrowsAsync<ForbiddenException>(() => fx.Service("delete-other-sender").DeleteAsync(bob, message.Id, default));
+        await fx.Service("delete-authorized").DeleteAsync(alice, message.Id, default);
+        await fx.Service("delete-idempotent-retry").DeleteAsync(alice, message.Id, default);
+
+        var events = await fx.Context("delete-realtime-events").RealtimeOutboxMessages.AsNoTracking()
+            .Where(x => x.EventType == "DirectMessageDeleted" && x.PayloadJson.Contains(message.Id.ToString())).ToArrayAsync();
+        var evt = Assert.Single(events);
+        var recipients = JsonSerializer.Deserialize<Guid[]>(evt.RecipientUserIdsJson)!;
+        Assert.Equal(new[] { alice, bob }.Order().ToArray(), recipients.Order().ToArray());
+        var stored = await fx.Context("delete-authorization-state").DirectMessages.AsNoTracking().SingleAsync(x => x.Id == message.Id);
+        Assert.NotNull(stored.DeletedAt);
+        Assert.Null(stored.Content);
     }
 
     [M5PostgreSqlFact]

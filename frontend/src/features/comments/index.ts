@@ -1,0 +1,6 @@
+export { CommentsPanel } from './components/CommentsPanel'
+export { CommentComposer } from './components/CommentComposer'
+export { CommentList } from './components/CommentList'
+export { useComments } from './hooks/useComments'
+export { commentService } from './services/commentService'
+export type { Comment, CommentPage } from './types'

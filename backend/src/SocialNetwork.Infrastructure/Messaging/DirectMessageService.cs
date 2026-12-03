@@ -30,19 +30,32 @@ public sealed class DirectMessageService(AppDbContext db, IRealtimeEventPublishe
  }
  public async Task<IReadOnlyList<DirectConversationSummary>> ListConversationsAsync(Guid userId,CancellationToken ct)
  {
-  var members=await db.ConversationMembers.AsNoTracking().Include(m=>m.Conversation).ThenInclude(c=>c.Members).ThenInclude(m=>m.User).Include(m=>m.Conversation).ThenInclude(c=>c.Messages)
+  return await BuildConversationMembers(userId)
+   .OrderByDescending(m=>m.Conversation.LastMessageAt??DateTime.MinValue)
+   .Select(m=>new DirectConversationSummary(m.ConversationId,
+    m.Conversation.Type=="DIRECT"?m.Conversation.Members.Where(other=>other.UserId!=userId).Select(other=>other.UserId).FirstOrDefault():Guid.Empty,
+    m.Conversation.Type=="DIRECT"?m.Conversation.Members.Where(other=>other.UserId!=userId).Select(other=>other.User.Username).FirstOrDefault()??string.Empty:m.Conversation.Name??"Group",
+    m.Conversation.Messages.OrderByDescending(message=>message.CreatedAt).Select(message=>message.DeletedAt==null?message.Content:"Message deleted").FirstOrDefault(),
+    m.Conversation.LastMessageAt,
+    m.Conversation.Messages.Count(message=>message.SenderId!=userId&&message.CreatedAt>(m.LastReadAt??DateTime.MinValue)),
+    m.Conversation.Type,m.Conversation.Name,m.Conversation.Members.Count))
+   .ToArrayAsync(ct);
+ }
+ public async Task<DirectConversationSummary> GetConversationAsync(Guid userId,Guid conversationId,CancellationToken ct) =>
+  await BuildConversationMembers(userId).Where(m=>m.ConversationId==conversationId)
+   .Select(m=>new DirectConversationSummary(m.ConversationId,
+    m.Conversation.Type=="DIRECT"?m.Conversation.Members.Where(other=>other.UserId!=userId).Select(other=>other.UserId).FirstOrDefault():Guid.Empty,
+    m.Conversation.Type=="DIRECT"?m.Conversation.Members.Where(other=>other.UserId!=userId).Select(other=>other.User.Username).FirstOrDefault()??string.Empty:m.Conversation.Name??"Group",
+    m.Conversation.Messages.OrderByDescending(message=>message.CreatedAt).Select(message=>message.DeletedAt==null?message.Content:"Message deleted").FirstOrDefault(),
+    m.Conversation.LastMessageAt,
+    m.Conversation.Messages.Count(message=>message.SenderId!=userId&&message.CreatedAt>(m.LastReadAt??DateTime.MinValue)),
+    m.Conversation.Type,m.Conversation.Name,m.Conversation.Members.Count))
+   .SingleOrDefaultAsync(ct) ?? throw new NotFoundException("Conversation",conversationId);
+
+ private IQueryable<ConversationMember> BuildConversationMembers(Guid userId) => db.ConversationMembers.AsNoTracking()
    .Where(m=>m.UserId==userId&& (m.Conversation.Type!="DIRECT" || !db.UserBlocks.Any(b=>
     (b.BlockerId==userId&&b.BlockedId==m.Conversation.Members.Where(other=>other.UserId!=userId).Select(other=>other.UserId).FirstOrDefault())
-    || (b.BlockedId==userId&&b.BlockerId==m.Conversation.Members.Where(other=>other.UserId!=userId).Select(other=>other.UserId).FirstOrDefault()))))
-   .ToListAsync(ct);
-  return members.Select(x=>new DirectConversationSummary(x.ConversationId,
-   x.Conversation.Type=="DIRECT"?x.Conversation.Members.Where(m=>m.UserId!=userId).Select(m=>m.UserId).FirstOrDefault():Guid.Empty,
-   x.Conversation.Type=="DIRECT"?x.Conversation.Members.Where(m=>m.UserId!=userId).Select(m=>m.User.Username).FirstOrDefault()??string.Empty:x.Conversation.Name??"Group",
-   x.Conversation.Messages.OrderByDescending(m=>m.CreatedAt).Select(m=>m.DeletedAt==null?m.Content:"Message deleted").FirstOrDefault(),x.Conversation.LastMessageAt,
-   x.Conversation.Messages.Count(m=>m.SenderId!=userId && m.CreatedAt>(x.LastReadAt??DateTime.MinValue)),x.Conversation.Type,x.Conversation.Name,x.Conversation.Members.Count))
-   .OrderByDescending(x=>x.LastMessageAt??DateTime.MinValue).ToArray();
- }
- public async Task<DirectConversationSummary> GetConversationAsync(Guid userId,Guid conversationId,CancellationToken ct) => (await ListConversationsAsync(userId,ct)).SingleOrDefault(x=>x.Id==conversationId) ?? throw new NotFoundException("Conversation",conversationId);
+    || (b.BlockedId==userId&&b.BlockerId==m.Conversation.Members.Where(other=>other.UserId!=userId).Select(other=>other.UserId).FirstOrDefault()))));
  public async Task<DirectMessagePage> HistoryAsync(Guid userId,Guid conversationId,DateTime? before,Guid? beforeId,int limit,CancellationToken ct)
  {
   await RequireMember(userId,conversationId,ct); limit=Math.Clamp(limit,1,100);
@@ -67,7 +80,7 @@ public sealed class DirectMessageService(AppDbContext db, IRealtimeEventPublishe
  public async Task DeleteAsync(Guid userId,Guid messageId,CancellationToken ct)
  {
   await using var tx = await db.Database.BeginTransactionAsync(ct);
-  var m=await db.DirectMessages.SingleOrDefaultAsync(x=>x.Id==messageId,ct)??throw new NotFoundException("Message",messageId);await LockConversationAsync(m.ConversationId,ct);await RequireMember(userId,m.ConversationId,ct);var membership=await db.ConversationMembers.AsNoTracking().SingleAsync(x=>x.UserId==userId&&x.ConversationId==m.ConversationId,ct);var group=await IsGroupAsync(m.ConversationId,ct);if(m.SenderId!=userId && !(group&&(membership.Role is "OWNER" or "ADMIN")))throw new ForbiddenException("Only the message author or group administrators can delete this message.");if(m.DeletedAt!=null)return;m.Content=null;m.DeletedAt=DateTime.UtcNow;await db.SaveChangesAsync(ct);await Emit(group?"GroupMessageDeleted":"DirectMessageDeleted",m.ConversationId,m.Id,userId,null,await Recipients(m.ConversationId,ct),ct);
+  var m=await db.DirectMessages.SingleOrDefaultAsync(x=>x.Id==messageId,ct)??throw new NotFoundException("Message",messageId);await LockConversationAsync(m.ConversationId,ct);await db.Entry(m).ReloadAsync(ct);await RequireMember(userId,m.ConversationId,ct);var membership=await db.ConversationMembers.AsNoTracking().SingleAsync(x=>x.UserId==userId&&x.ConversationId==m.ConversationId,ct);var group=await IsGroupAsync(m.ConversationId,ct);if(m.SenderId!=userId && !(group&&(membership.Role is "OWNER" or "ADMIN")))throw new ForbiddenException("Only the message author or group administrators can delete this message.");if(m.DeletedAt!=null)return;var now=DateTime.UtcNow;var createdUtc=DateTime.SpecifyKind(m.CreatedAt,DateTimeKind.Utc);if(!group&&createdUtc.AddMinutes(15)<=now)throw new BusinessRuleException("Direct messages can only be deleted within 15 minutes of sending.");m.Content=null;m.DeletedAt=now;await db.SaveChangesAsync(ct);await Emit(group?"GroupMessageDeleted":"DirectMessageDeleted",m.ConversationId,m.Id,userId,null,await Recipients(m.ConversationId,ct),ct);
   await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
  }
  public async Task<int> MarkReadAsync(Guid userId,Guid conversationId,CancellationToken ct)

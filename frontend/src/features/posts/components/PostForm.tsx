@@ -1,0 +1,85 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { ImagePlus, X } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
+import { Textarea } from '@/components/ui/Textarea'
+import { FormAlert, ApiFailureMessage } from '@/features/auth/pages/form'
+import type { Post, PostFormInput } from '../types'
+
+const acceptedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+const maxImageSize = 10 * 1024 * 1024
+
+export function PostForm({ initialPost, busy, submitLabel, onCancel, onSubmit }: {
+  initialPost?: Post
+  busy: boolean
+  submitLabel: string
+  onCancel: () => void
+  onSubmit: (input: PostFormInput) => Promise<void>
+}) {
+  const [content, setContent] = useState(initialPost?.content ?? '')
+  const [visibility, setVisibility] = useState(initialPost?.visibility ?? 'PUBLIC')
+  const [images, setImages] = useState<File[]>([])
+  const [removedMediaIds, setRemovedMediaIds] = useState<string[]>([])
+  const [previews, setPreviews] = useState<string[]>([])
+  const [error, setError] = useState('')
+  const existingMedia = initialPost?.media ?? []
+  const mediaKey = existingMedia.map(media => media.id).join(',')
+  const previousMediaKey = useRef(mediaKey)
+  const remainingMediaCount = existingMedia.filter(media => !removedMediaIds.includes(media.id)).length
+  const nextMediaPosition = existingMedia.reduce((max, media) => Math.max(max, media.position), -1) + 1
+  const uploadSlotsBeforeRemoval = initialPost ? Math.min(Math.max(0, 5 - existingMedia.length), Math.max(0, 5 - nextMediaPosition)) : 5
+
+  useEffect(() => {
+    if (previousMediaKey.current !== mediaKey) {
+      previousMediaKey.current = mediaKey
+      setRemovedMediaIds([])
+      setImages([])
+    }
+  }, [mediaKey])
+
+  useEffect(() => {
+    const urls = images.map(file => URL.createObjectURL(file))
+    setPreviews(urls)
+    return () => urls.forEach(url => URL.revokeObjectURL(url))
+  }, [images])
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!initialPost && !content.trim() && images.length === 0) {
+      setError('Write something or attach at least one image.')
+      return
+    }
+    if (content.length > 10000) {
+      setError('Post text must be 10,000 characters or fewer.')
+      return
+    }
+    if (images.length + remainingMediaCount > 5) {
+      setError(`A post can contain up to 5 images. Remove ${images.length + remainingMediaCount - 5} image(s) or choose fewer new files.`)
+      return
+    }
+    if (images.length > uploadSlotsBeforeRemoval) {
+      setError(`You can add up to ${uploadSlotsBeforeRemoval} image(s) before removing existing images. Save removals first, then add new images.`)
+      return
+    }
+    const invalid = images.find(file => !acceptedTypes.includes(file.type) || file.size > maxImageSize || file.size === 0)
+    if (invalid) {
+      setError('Images must be JPG, PNG, WEBP, or GIF files no larger than 10 MB each.')
+      return
+    }
+    if (removedMediaIds.length > 0 && !window.confirm(`Remove ${removedMediaIds.length} existing image${removedMediaIds.length === 1 ? '' : 's'} when you save?`)) return
+    try { await onSubmit({ content, visibility, images, removeMediaIds: removedMediaIds }) } catch (failure) { setError(ApiFailureMessage(failure)) }
+  }
+
+  return <form className="space-y-4" onSubmit={event => void submit(event)}>
+    <div><label htmlFor="post-content" className="mb-1.5 block text-sm font-medium">What would you like to share?</label><Textarea id="post-content" value={content} maxLength={10000} onChange={event => setContent(event.target.value)} placeholder="Share an update with your community…" autoFocus disabled={busy}/><div className="mt-1 text-right text-xs text-muted-foreground">{content.length}/10,000</div></div>
+    <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+      <div><label htmlFor="post-visibility" className="mb-1.5 block text-sm font-medium">Who can see this?</label><select id="post-visibility" value={visibility} onChange={event => setVisibility(event.target.value)} disabled={busy} className="h-11 w-full rounded-xl border border-border bg-white px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"><option value="PUBLIC">Public</option><option value="FRIENDS">Friends</option><option value="PRIVATE">Only me</option></select></div>
+      <label className="inline-flex h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border px-3 text-sm font-medium hover:bg-secondary focus-within:ring-2 focus-within:ring-ring"><ImagePlus size={17}/>Add images<input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif" className="sr-only" disabled={busy} onChange={event => { setImages(Array.from(event.target.files ?? [])); event.currentTarget.value = '' }}/></label>
+    </div>
+    {initialPost && <section aria-label="Existing post images" className="space-y-2"><h3 className="text-sm font-medium">Existing images</h3>{existingMedia.length ? <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{existingMedia.map(media => <div key={media.id} className={`relative overflow-hidden rounded-xl border ${removedMediaIds.includes(media.id) ? 'border-rose-300 opacity-50' : 'border-border'}`}><img src={media.url ?? undefined} alt="Existing post attachment" className="h-32 w-full object-cover"/>{removedMediaIds.includes(media.id) ? <p className="p-2 text-xs text-rose-700">Will be removed on save</p> : <Button type="button" size="icon" variant="outline" aria-label="Remove image" title="Remove image" disabled={busy} className="absolute right-2 top-2 size-8 bg-white" onClick={() => setRemovedMediaIds(current => [...current, media.id])}><X size={15}/></Button>}{removedMediaIds.includes(media.id) && <Button type="button" size="sm" variant="outline" className="m-2" disabled={busy} onClick={() => setRemovedMediaIds(current => current.filter(id => id !== media.id))}>Keep image</Button>}</div>)}</div> : <p className="text-xs text-muted-foreground">This post has no images.</p>}</section>}
+    {images.length > 0 && <section aria-label="Selected new images" className="space-y-2"><div className="flex items-center justify-between gap-2"><h3 className="text-sm font-medium">New images ({images.length})</h3><Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setImages([])}>Clear selection</Button></div><div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{images.map((file, index) => <div key={`${file.name}-${file.lastModified}-${index}`} className="overflow-hidden rounded-xl border border-border"><img src={previews[index]} alt={`Preview of ${file.name}`} className="h-32 w-full object-cover"/><p className="truncate px-2 py-1.5 text-xs text-muted-foreground" title={file.name}>{file.name}</p></div>)}</div></section>}
+    <p className="text-xs text-muted-foreground">{remainingMediaCount + images.length} of 5 images after saving. {initialPost ? `Up to ${uploadSlotsBeforeRemoval} new image(s) can be uploaded before removals are applied.` : 'Existing images stay until you remove them and save.'}</p>
+    {error && <FormAlert>{error}</FormAlert>}
+    <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? (images.length ? 'Uploading…' : 'Saving…') : submitLabel}</Button></div>
+  </form>
+}

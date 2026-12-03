@@ -972,6 +972,94 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.ToTable("MessageReactions");
                 });
 
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.PrivateCall", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("AcceptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CalleeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CallerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ConnectedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("LastActivityAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LiveKitRoomName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConversationId");
+
+                    b.HasIndex("LiveKitRoomName")
+                        .IsUnique();
+
+                    b.HasIndex("CalleeId", "CreatedAt");
+
+                    b.HasIndex("CallerId", "CreatedAt");
+
+                    b.HasIndex("Status", "ExpiresAt");
+
+                    b.ToTable("PrivateCalls", t =>
+                        {
+                            t.HasCheckConstraint("CK_PrivateCalls_DistinctParticipants", "\"CallerId\" <> \"CalleeId\"");
+
+                            t.HasCheckConstraint("CK_PrivateCalls_Status", "\"Status\" IN ('RINGING','CONNECTING','CONNECTED','REJECTED','CANCELLED','ENDED','MISSED','FAILED')");
+                        });
+                });
+
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.VoiceSession", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("DeviceInstanceId").IsRequired().HasMaxLength(100).HasColumnType("character varying(100)");
+                    b.Property<DateTime>("LastHeartbeatAt").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime>("LeaseExpiresAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("LiveKitRoomName").IsRequired().HasMaxLength(100).HasColumnType("character varying(100)");
+                    b.Property<bool>("MicrophoneDesired").HasColumnType("boolean");
+                    b.Property<bool>("MicrophoneEffective").HasColumnType("boolean");
+                    b.Property<string>("ParticipantIdentity").IsRequired().HasMaxLength(150).HasColumnType("character varying(150)");
+                    b.Property<Guid>("ResourceId").HasColumnType("uuid");
+                    b.Property<string>("SessionType").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
+                    b.Property<string>("Status").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
+                    b.Property<DateTime>("UpdatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<Guid>("UserId").HasColumnType("uuid");
+                    b.Property<long>("Version").HasColumnType("bigint");
+                    b.HasKey("Id");
+                    b.HasIndex("ParticipantIdentity").IsUnique();
+                    b.HasIndex("UserId", "DeviceInstanceId", "ResourceId").IsUnique();
+                    b.HasIndex("UserId", "Status", "LeaseExpiresAt");
+                    b.ToTable("VoiceSessions");
+                });
+
             modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.RoomMessage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1879,6 +1967,27 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.Navigation("Message");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.PrivateCall", b =>
+                {
+                    b.HasOne("SocialNetwork.Domain.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CalleeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("SocialNetwork.Domain.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CallerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("SocialNetwork.Domain.Messaging.Entities.Conversation", null)
+                        .WithMany()
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.RoomMessage", b =>

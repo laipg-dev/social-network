@@ -1,0 +1,91 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { ArrowLeft, Hash, Pin, Search, Send, Smile, X } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
+import { Card } from '@/components/ui/Card'
+import { Input } from '@/components/ui/Input'
+import { Textarea } from '@/components/ui/Textarea'
+import { ErrorState } from '@/components/feedback/ErrorState'
+import { useAuth } from '@/features/auth/hooks/context'
+import { useRoomRealtime } from '../hooks/useRoomRealtime'
+import { ApiFailureMessage } from '@/features/auth/pages/form'
+import { useRoom, useRoomMessages, useRoomPins, useRoomSearch, useRooms, useRoomMessageActions, useUnreadCount } from '../hooks/useRooms'
+import type { Room, RoomMessage } from '../types'
+import { RoomAdministration } from '../components/RoomAdministration'
+import { ReportAction } from '@/features/reports/ReportAction'
+import { CommunityVoiceRoom } from '../components/CommunityVoiceRoom'
+
+export function CommunityRooms({ communityId, permissions = [] }: { communityId: string; permissions?: string[] }) {
+  const rooms = useRooms(communityId)
+  if (rooms.isLoading) return <Card className="p-5"><p role="status" className="text-sm text-muted-foreground">Loading rooms…</p></Card>
+  if (rooms.isError) return <Card><ErrorState message="Rooms could not be loaded." onRetry={() => void rooms.refetch()} /></Card>
+  const visible = rooms.data ?? []
+  return <><Card className="p-5"><h2 className="font-semibold">Rooms</h2>{visible.filter(room => room.status === 'ACTIVE').length ? <div className="mt-3 flex flex-wrap gap-2">{visible.filter(room => room.status === 'ACTIVE').map(room => <Link key={room.id} to={`/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(room.id)}`}><Button size="sm" variant="outline"><Hash size={14}/>{room.name}</Button></Link>)}</div> : <p className="mt-2 text-sm text-muted-foreground">No active rooms are available to you.</p>}</Card>{permissions.some(x => ['ROOM_CREATE','ROOM_MANAGE','ROOM_DELETE','ROOM_MEMBER_VIEW','ROOM_MEMBER_MANAGE'].includes(x)) && <RoomAdministration communityId={communityId} rooms={visible} permissions={permissions}/>}</>
+}
+
+export function CommunityRoomPage() {
+  const { communityId = '', roomId = '' } = useParams()
+  const navigate = useNavigate()
+  const room = useRoom(communityId, roomId)
+  const rooms = useRooms(communityId)
+  if (room.isLoading) return <p role="status" className="p-8 text-center text-sm text-muted-foreground">Loading room…</p>
+  if (room.isError || !room.data) return <div className="mx-auto max-w-4xl"><Card><ErrorState message="This room could not be loaded. It may be private or unavailable to your account." onRetry={() => void room.refetch()} /></Card></div>
+  if (room.data.status !== 'ACTIVE') return <div className="mx-auto max-w-4xl space-y-4"><Link to={`/communities/${encodeURIComponent(communityId)}`} className="inline-flex items-center gap-2 text-sm text-primary"><ArrowLeft size={16}/> Back to community</Link><Card className="p-6"><h1 className="font-semibold">{room.data.name} is closed</h1><p className="mt-2 text-sm text-muted-foreground">This room is inactive and is not available in room navigation.</p></Card></div>
+  return <div className="mx-auto max-w-5xl space-y-4"><Link to={`/communities/${encodeURIComponent(communityId)}`} className="inline-flex items-center gap-2 text-sm text-primary"><ArrowLeft size={16}/> Back to community</Link><div className="grid gap-4 md:grid-cols-[200px_minmax(0,1fr)]"><Card className="p-3"><p className="px-2 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Rooms</p>{rooms.data?.filter(x => x.status === 'ACTIVE').map(item => <Link key={item.id} to={`/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(item.id)}`} className={`flex items-center gap-2 rounded-lg px-2 py-2 text-sm ${item.id === roomId ? 'bg-secondary font-medium' : 'text-muted-foreground hover:bg-secondary'}`}><Hash size={14}/><span className="truncate">{item.name}</span></Link>)}</Card>{room.data.type === 'VOICE' ? <CommunityVoiceRoom key={roomId} communityId={communityId} roomId={roomId} roomName={room.data.name}/> : <RoomChat key={roomId} room={room.data} onMissing={() => navigate(`/communities/${encodeURIComponent(communityId)}`)}/>}</div></div>
+}
+
+function RoomChat({ room }: { room: Room; onMissing: () => void }) {
+  const { user } = useAuth()
+  const realtimeStatus = useRoomRealtime(room.id, Boolean(user))
+  const history = useRoomMessages(room.id)
+  const actions = useRoomMessageActions(room.id)
+  const unread = useUnreadCount(room.id)
+  const [draft, setDraft] = useState('')
+  const [reply, setReply] = useState<RoomMessage | null>(null)
+  const [editing, setEditing] = useState<RoomMessage | null>(null)
+  const [error, setError] = useState('')
+  const [searchValue, setSearchValue] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [showPins, setShowPins] = useState(false)
+  const pins = useRoomPins(room.id, showPins)
+  const search = useRoomSearch(room.id, searchValue, searchOpen)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const latestId = history.data?.pages[0]?.items[0]?.id
+  const didMark = useRef<string | null>(null)
+  const previousPageCount = useRef(0)
+  const pendingScroll = useRef<{ height: number; top: number } | null>(null)
+  const markRead = actions.markRead.mutate
+  const pageCount = history.data?.pages.length ?? 0
+  useEffect(() => { if (latestId && didMark.current !== latestId) { didMark.current = latestId; markRead(latestId) } }, [latestId, markRead])
+  useEffect(() => {
+    const container = scrollRef.current
+    if (!container) return
+    if (pendingScroll.current) { const previous = pendingScroll.current; container.scrollTop = previous.top + container.scrollHeight - previous.height; pendingScroll.current = null }
+    else if (pageCount === 1 && previousPageCount.current === 0) container.scrollTop = container.scrollHeight
+    previousPageCount.current = pageCount
+  }, [pageCount])
+  const messages = useMemo(() => (history.data?.pages.flatMap(page => page.items) ?? []).slice().reverse(), [history.data])
+  const pinnedIds = useMemo(() => new Set((pins.data ?? []).map(message => message.id)), [pins.data])
+  const canSend = room.myPermissions.includes('MESSAGE_SEND')
+  const canPin = room.myPermissions.includes('MESSAGE_PIN')
+  const submit = async (event: FormEvent) => { event.preventDefault(); const content = draft.trim(); if (!content || actions.send.isPending || actions.edit.isPending) return; setError(''); try { if (editing) await actions.edit.mutateAsync({ messageId: editing.id, content }); else await actions.send.mutateAsync({ content, replyToMessageId: reply?.id }); setDraft(''); setReply(null); setEditing(null); requestAnimationFrame(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight }) } catch (e) { setError(ApiFailureMessage(e)) } }
+  const beginEdit = (message: RoomMessage) => { setEditing(message); setReply(null); setDraft(message.content ?? '') }
+  const toggleReaction = async (message: RoomMessage) => { setError(''); try { await actions.react.mutateAsync({ messageId: message.id, type: 'LIKE' }) } catch (e) { setError(ApiFailureMessage(e)) } }
+  const togglePin = async (message: RoomMessage) => { setError(''); try { if (pinnedIds.has(message.id)) await actions.unpin.mutateAsync(message.id); else await actions.pin.mutateAsync(message.id) } catch (e) { setError(ApiFailureMessage(e)) } }
+  const deleteMessage = async (message: RoomMessage) => { if (!window.confirm('Delete this message?')) return; setError(''); try { await actions.delete.mutateAsync(message.id) } catch (e) { setError(ApiFailureMessage(e)) } }
+  const realtimeLabel = { connecting: 'Connecting', connected: 'Live', reconnecting: 'Reconnecting', disconnected: 'Realtime unavailable' }[realtimeStatus]
+  return <Card className="flex min-h-[70vh] min-w-0 flex-col overflow-hidden"><header className="flex flex-wrap items-center gap-3 border-b border-border p-4"><Hash className="text-muted-foreground" size={18}/><div className="min-w-0 flex-1"><h1 className="font-semibold">{room.name}<span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">{room.type}</span></h1>{room.description && <p className="truncate text-xs text-muted-foreground">{room.description}</p>}</div><span role="status" className="text-xs text-muted-foreground">{realtimeLabel}</span><span className="text-xs text-muted-foreground">{unread.data ?? 0} unread</span><Button size="sm" variant="outline" onClick={() => setShowPins(!showPins)}><Pin size={14}/> Pins</Button><Button size="sm" variant="outline" onClick={() => setSearchOpen(!searchOpen)}><Search size={14}/> Search</Button></header>
+  {searchOpen && <form className="flex gap-2 border-b border-border p-3" onSubmit={e => { e.preventDefault(); void search.refetch() }}><Input value={searchValue} minLength={2} onChange={e => setSearchValue(e.target.value)} placeholder="Search messages (2+ characters)"/><Button size="sm" disabled={searchValue.trim().length < 2}><Search size={14}/></Button></form>}
+  {showPins && <section className="max-h-40 overflow-auto border-b border-border bg-slate-50 p-3"><h2 className="mb-2 text-xs font-semibold uppercase text-muted-foreground">Pinned messages</h2>{pins.isLoading ? <p className="text-sm">Loading pins…</p> : pins.isError ? <p className="text-sm text-red-600">Pins are unavailable.</p> : pins.data?.length ? pins.data.map(message => <p key={message.id} className="truncate py-1 text-sm">{message.content || 'Message with attachments'} · {new Date(message.createdAt).toLocaleString()}</p>) : <p className="text-sm text-muted-foreground">No pinned messages.</p>}</section>}
+  <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-4" aria-label="Room message history">{history.isLoading ? <p role="status" className="py-12 text-center text-sm text-muted-foreground">Loading messages…</p> : history.isError ? <ErrorState message="Message history could not be loaded." onRetry={() => void history.refetch()}/> : <>{history.hasNextPage && <div className="text-center"><Button size="sm" variant="outline" disabled={history.isFetchingNextPage} onClick={() => { if (scrollRef.current) pendingScroll.current = { height: scrollRef.current.scrollHeight, top: scrollRef.current.scrollTop }; void history.fetchNextPage() }}>{history.isFetchingNextPage ? 'Loading…' : 'Load older messages'}</Button></div>}{!messages.length ? <p className="py-12 text-center text-sm text-muted-foreground">No messages yet. Start the conversation.</p> : messages.map(message => <MessageRow key={message.id} message={message} own={message.senderId === user?.userId} canDeleteAny={room.myPermissions.includes('MESSAGE_DELETE_ANY')} canDeleteOwn={room.myPermissions.includes('MESSAGE_DELETE_OWN')} canPin={canPin} pinned={pinnedIds.has(message.id)} onReply={() => { setReply(message); setEditing(null); }} onEdit={() => beginEdit(message)} onDelete={() => void deleteMessage(message)} onReact={() => void toggleReaction(message)} onPin={() => void togglePin(message)}/>)}</>}</div>
+  {error && <p role="alert" className="px-4 pb-2 text-sm text-red-600">{error}</p>}
+  {(reply || editing) && <div className="flex items-center gap-2 bg-secondary/60 px-4 py-2 text-xs"><span className="flex-1">{editing ? 'Editing message' : `Replying to ${reply?.senderId.slice(0, 8)}`}: {editing?.content ?? reply?.content}</span><Button size="icon" variant="ghost" aria-label="Cancel reply or edit" onClick={() => { setReply(null); setEditing(null); setDraft('') }}><X size={15}/></Button></div>}
+  <form onSubmit={submit} className="flex items-end gap-2 border-t border-border p-3 sm:p-4">{canSend ? <><Textarea rows={2} maxLength={5000} value={draft} onChange={e => setDraft(e.target.value)} placeholder={editing ? 'Edit your message' : 'Write a message…'} className="min-h-[48px] resize-y"/><Button type="submit" aria-label={editing ? 'Save message' : 'Send message'} disabled={!draft.trim() || actions.send.isPending || actions.edit.isPending}><Send size={16}/><span className="hidden sm:inline">{actions.send.isPending || actions.edit.isPending ? 'Sending…' : editing ? 'Save' : 'Send'}</span></Button></> : <p className="py-3 text-sm text-muted-foreground">You do not have permission to send messages in this room.</p>}</form>
+  </Card>
+}
+
+function MessageRow({ message, own, canDeleteOwn, canDeleteAny, canPin, pinned, onReply, onEdit, onDelete, onReact, onPin }: { message: RoomMessage; own: boolean; canDeleteOwn: boolean; canDeleteAny: boolean; canPin: boolean; pinned: boolean; onReply: () => void; onEdit: () => void; onDelete: () => void; onReact: () => void; onPin: () => void }) {
+  return <article className={`group max-w-[95%] rounded-2xl px-3 py-2 ${own ? 'ml-auto bg-indigo-50' : 'bg-slate-50'}`}><div className="flex items-center gap-2 text-xs text-muted-foreground"><strong className="text-foreground">{own ? 'You' : `Member ${message.senderId.slice(0, 8)}`}</strong><time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time>{message.updatedAt && <span>(edited)</span>}{pinned && <Pin size={12}/>}</div>{message.replyToMessageId && <p className="mt-1 text-xs text-muted-foreground">Reply · {message.replyToMessageId.slice(0, 8)}</p>}<p className="mt-1 whitespace-pre-wrap break-words text-sm">{message.content || 'This message has no visible text.'}</p>{message.attachmentIds.length > 0 && <p className="mt-1 text-xs text-muted-foreground">{message.attachmentIds.length} image attachment(s) · preview unavailable</p>}{Object.entries(message.reactions).length > 0 && <div className="mt-2 flex flex-wrap gap-1">{Object.entries(message.reactions).map(([type, count]) => <span key={type} className="rounded-full bg-white px-2 py-1 text-xs">{type} · {count}</span>)}</div>}<div className="mt-2 flex flex-wrap gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">{!message.replyToMessageId && <Button size="sm" variant="ghost" onClick={onReply}>Reply</Button>}<Button size="sm" variant="ghost" onClick={onReact}><Smile size={14}/> Like</Button>{own && <Button size="sm" variant="ghost" onClick={onEdit}>Edit</Button>}{!own && <ReportAction targetType="ROOM_MESSAGE" targetId={message.id}/>}{(own ? canDeleteOwn : canDeleteAny) && <Button size="sm" variant="ghost" onClick={onDelete}>Delete</Button>}{canPin && <Button size="sm" variant="ghost" onClick={onPin}><Pin size={14}/>{pinned ? 'Unpin' : 'Pin'}</Button>}</div></article>
+}
+
+
