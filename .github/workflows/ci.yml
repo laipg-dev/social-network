@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend (.NET 8 / PostgreSQL)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: social_network_m4_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d social_network_m4_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      G2_POSTGRES_TEST_CONNECTION: Host=localhost;Port=55432;Database=social_network_m4_test;Username=postgres;Password=postgres
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore backend/SocialNetwork.sln
+
+      - name: Build Release
+        run: dotnet build backend/SocialNetwork.sln --configuration Release --no-restore
+
+      - name: Run tests
+        run: dotnet test backend/SocialNetwork.sln --configuration Release --no-build --logger "console;verbosity=normal"
+
+  frontend:
+    name: Frontend (Node.js 22)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
