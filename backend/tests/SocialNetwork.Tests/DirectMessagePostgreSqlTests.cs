@@ -276,7 +276,7 @@ public sealed class DirectMessagePostgreSqlTests
         await service.DeleteAsync(member, sent.Id, default);
 
         await service.SetGroupMemberRoleAsync(owner, group.Id, member, "OWNER", default);
-        await Assert.ThrowsAsync<BusinessRuleException>(() => service.LeaveGroupAsync(owner, group.Id, default));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => service.LeaveGroupAsync(member, group.Id, default));
         await service.RemoveGroupMemberAsync(member, group.Id, owner, default);
         await Assert.ThrowsAsync<NotFoundException>(() => service.HistoryAsync(owner, group.Id, null, null, 20, default));
         var removal = await fx.Context("removed-outbox").RealtimeOutboxMessages.AsNoTracking()
@@ -314,6 +314,7 @@ public sealed class DirectMessagePostgreSqlTests
         var group = await service.CreateGroupAsync(owner, new CreateGroupConversationRequest("Departure", [member]), default);
         await service.RemoveGroupMemberAsync(member, group.Id, member, default);
         await Assert.ThrowsAsync<NotFoundException>(() => service.GetGroupAsync(member, group.Id, default));
+        await service.AddGroupMembersAsync(owner, group.Id, [outsider], default);
         await Assert.ThrowsAsync<BusinessRuleException>(() => service.RemoveGroupMemberAsync(owner, group.Id, owner, default));
         await Assert.ThrowsAsync<ForbiddenException>(() => service.RemoveGroupMemberAsync(outsider, group.Id, member, default));
     }
