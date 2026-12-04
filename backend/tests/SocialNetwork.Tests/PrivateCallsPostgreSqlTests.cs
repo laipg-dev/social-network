@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -44,7 +45,8 @@ public sealed class PrivateCallsPostgreSqlTests
         Assert.Single(results.OfType<OkObjectResult>());
         Assert.Single(results.OfType<ConflictObjectResult>());
         await using var db = fixture.Context();
-        Assert.Equal(1, await db.PrivateCalls.CountAsync(x => x.Status == "RINGING" || x.Status == "CONNECTING" || x.Status == "CONNECTED"));
+        Assert.Equal(1, await db.PrivateCalls.CountAsync(x => (x.CallerId == a || x.CalleeId == a || x.CallerId == b || x.CalleeId == b)
+            && (x.Status == "RINGING" || x.Status == "CONNECTING" || x.Status == "CONNECTED")));
     }
 
     [PrivateCallsPostgreSqlFact]
@@ -119,8 +121,15 @@ public sealed class PrivateCallsPostgreSqlTests
                 { ApplicationName = $"private-call-test-{Guid.NewGuid():N}", Pooling = false }.ConnectionString).Options;
             return new AppDbContext(options);
         }
-        public PrivateCallsController Controller(Guid userId) => new(Context(), new StubUser(userId), new StubLiveKit(),
-            new StubNotifier(), services.GetRequiredService<IHubContext<RealtimeHub>>());
+        public PrivateCallsController Controller(Guid userId)
+        {
+            var controller = new PrivateCallsController(Context(), new StubUser(userId), new StubLiveKit(), new StubCoordinator(),
+                new StubNotifier(), services.GetRequiredService<IHubContext<RealtimeHub>>());
+            var http = new DefaultHttpContext();
+            http.Request.Headers["X-Voice-Device-Id"] = "private-call-test-device";
+            controller.ControllerContext = new ControllerContext { HttpContext = http };
+            return controller;
+        }
         public async Task<(Guid ConversationId, Guid CallerId, Guid CalleeId)> SeedDirectAsync()
         {
             var a = NewUser(); var b = NewUser();
@@ -144,10 +153,16 @@ public sealed class PrivateCallsPostgreSqlTests
     }
     private sealed class StubLiveKit : ILiveKitProvider
     {
-        public Task<object> CreateOrGetParticipantAccessAsync(GroupCall call, Guid userId, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<object> CreateOrGetParticipantAccessAsync(PrivateCall call, Guid userId, CancellationToken cancellationToken) => Task.FromResult<object>(new { callId = call.Id, room = call.LiveKitRoomName, token = "test", liveKitUrl = "ws://test", tokenExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1) });
-        public Task<object> CreateOrGetParticipantAccessAsync(string roomName, Guid userId, CancellationToken cancellationToken) => Task.FromResult<object>(new { room = roomName });
+        public Task<object> CreateOrGetParticipantAccessAsync(string roomName, Guid userId, string participantIdentity, Guid? callId, CancellationToken cancellationToken) => Task.FromResult<object>(new { callId, room = roomName, token = "test", liveKitUrl = "ws://test", tokenExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1) });
         public Task ClosePrivateCallRoomAsync(string roomName, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task<bool> MuteUserAudioAndVerifyAsync(Guid userId, CancellationToken cancellationToken) => Task.FromResult(true);
+        public Task<bool?> IsUserAudioUnmutedAndVerifyAsync(Guid userId, string roomName, string participantIdentity, CancellationToken cancellationToken) => Task.FromResult<bool?>(true);
+        public Task<bool> MuteParticipantAudioAndVerifyAsync(Guid userId, string roomName, string participantIdentity, CancellationToken cancellationToken) => Task.FromResult(true);
+        public Task<bool> SetParticipantAudioMutedAndVerifyAsync(Guid userId, string roomName, string participantIdentity, bool muted, CancellationToken cancellationToken) => Task.FromResult(true);
+    }
+    private sealed class StubCoordinator : IVoiceSessionTokenService
+    {
+        public Task<VoiceSessionTokenResult> RegisterAndIssueAsync(Guid userId, string deviceId, string type, Guid resourceId, string room, Guid? callId, CancellationToken ct) =>
+            Task.FromResult(VoiceSessionTokenResult.Success(new { callId, room, token = "test", liveKitUrl = "ws://test", tokenExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1), sessionId = Guid.NewGuid(), version = 1L }));
     }
 }

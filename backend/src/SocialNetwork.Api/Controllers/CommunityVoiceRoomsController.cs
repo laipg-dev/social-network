@@ -11,7 +11,7 @@ namespace SocialNetwork.Api.Controllers;
 public sealed class CommunityVoiceRoomsController(
     IRoomService rooms,
     ICurrentUser user,
-    ILiveKitProvider liveKit) : ControllerBase
+    IVoiceSessionTokenService voiceSessions) : ControllerBase
 {
     [HttpPost("token")]
     public async Task<IActionResult> GetToken(Guid communityId, Guid roomId, CancellationToken ct)
@@ -22,7 +22,12 @@ public sealed class CommunityVoiceRoomsController(
         if (room.Status != RoomStatus.Active) return NotFound();
         if (room.Type != RoomType.Voice) return BadRequest(new { message = "This room is not a voice room." });
 
-        var identity = $"community-{communityId:N}-voice-{roomId:N}";
-        return Ok(await liveKit.CreateOrGetParticipantAccessAsync(identity, user.UserId, ct));
+        var deviceId = Request.Headers["X-Voice-Device-Id"].ToString();
+        if (string.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 100) return BadRequest(new { code = "VOICE_DEVICE_ID_REQUIRED" });
+        var roomName = $"community-{communityId:N}-voice-{roomId:N}";
+        var access = await voiceSessions.RegisterAndIssueAsync(user.UserId, deviceId, "COMMUNITY", roomId, roomName, null, ct);
+        if (access.Access is not null) return Ok(access.Access);
+        if (access.FailureCode == "VOICE_SESSION_RESOURCE_UNAVAILABLE") return NotFound();
+        return Conflict(new { code = access.FailureCode ?? "VOICE_MICROPHONE_MUTE_UNVERIFIED" });
     }
 }

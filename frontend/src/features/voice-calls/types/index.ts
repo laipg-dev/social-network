@@ -9,9 +9,12 @@ export interface ActiveVoiceCall {
   participants: VoiceCallParticipant[]
 }
 export interface VoiceCallAccess {
-  callId: string
+  callId?: string | null
   room: string
   liveKitUrl: string
   token: string
   tokenExpiresAt: string
+  sessionId: string
+  version: number
+  leaseExpiresAt: string
 }

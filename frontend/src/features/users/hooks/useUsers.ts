@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { userService, USER_PAGE_SIZE } from '../services/userService'
+import { profilePostsQueryKey } from './profilePostsQuery'
+import { postService } from '@/features/posts/services/postService'
 
 export const userKeys = {
   all: ['users'] as const,
@@ -13,4 +15,12 @@ export function useUserSearch(query: string, page: number) {
 
 export function usePublicProfile(userId: string) {
   return useQuery({ queryKey: userKeys.profile(userId), queryFn: () => userService.getPublicProfile(userId), enabled: Boolean(userId) })
+}
+
+export function useProfilePosts(userId: string, page: number) {
+  return useQuery({
+    queryKey: profilePostsQueryKey(userId, page),
+    queryFn: () => postService.getByUser(userId, page, USER_PAGE_SIZE),
+    enabled: Boolean(userId),
+  })
 }

@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Http;
 using SocialNetwork.Api.Controllers;
 using SocialNetwork.Api.Realtime;
 using SocialNetwork.Application.Common.Interfaces;
@@ -17,17 +18,19 @@ public sealed class CommunityVoiceRoomsControllerTests
         var communityId = Guid.Parse("11111111-1111-1111-1111-111111111111");
         var roomId = Guid.Parse("22222222-2222-2222-2222-222222222222");
         var userId = Guid.Parse("33333333-3333-3333-3333-333333333333");
-        var liveKit = new RecordingLiveKit();
+        var coordinator = new RecordingCoordinator();
         var controller = new CommunityVoiceRoomsController(
             new StubRoomService(new RoomResponse { Id = roomId, CommunityId = communityId, Type = "VOICE", Status = "ACTIVE" }),
             new StubCurrentUser(userId),
-            liveKit);
+            coordinator);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        controller.HttpContext.Request.Headers["X-Voice-Device-Id"] = "test-device";
 
         var result = await controller.GetToken(communityId, roomId, CancellationToken.None);
 
         Assert.IsType<OkObjectResult>(result);
-        Assert.Equal($"community-{communityId:N}-voice-{roomId:N}", liveKit.RoomName);
-        Assert.Equal(userId, liveKit.UserId);
+        Assert.Equal($"community-{communityId:N}-voice-{roomId:N}", coordinator.RoomName);
+        Assert.Equal(userId, coordinator.UserId);
     }
 
     [Fact]
@@ -35,33 +38,47 @@ public sealed class CommunityVoiceRoomsControllerTests
     {
         var communityId = Guid.NewGuid();
         var roomId = Guid.NewGuid();
-        var liveKit = new RecordingLiveKit();
+        var coordinator = new RecordingCoordinator();
         var controller = new CommunityVoiceRoomsController(
             new StubRoomService(new RoomResponse { Id = roomId, CommunityId = communityId, Type = "TEXT", Status = "ACTIVE" }),
             new StubCurrentUser(Guid.NewGuid()),
-            liveKit);
+            coordinator);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        controller.HttpContext.Request.Headers["X-Voice-Device-Id"] = "test-device";
 
         var result = await controller.GetToken(communityId, roomId, CancellationToken.None);
 
         Assert.IsType<BadRequestObjectResult>(result);
-        Assert.Null(liveKit.RoomName);
+        Assert.Null(coordinator.RoomName);
     }
 
-    private sealed class RecordingLiveKit : ILiveKitProvider
+    [Fact]
+    public async Task TokenReturnsNotFoundWhenResourceIsNoLongerAvailable()
+    {
+        var communityId = Guid.NewGuid();
+        var roomId = Guid.NewGuid();
+        var coordinator = new RecordingCoordinator { FailureCode = "VOICE_SESSION_RESOURCE_UNAVAILABLE" };
+        var controller = new CommunityVoiceRoomsController(
+            new StubRoomService(new RoomResponse { Id = roomId, CommunityId = communityId, Type = "VOICE", Status = "ACTIVE" }),
+            new StubCurrentUser(Guid.NewGuid()), coordinator);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        controller.HttpContext.Request.Headers["X-Voice-Device-Id"] = "test-device";
+
+        var result = await controller.GetToken(communityId, roomId, CancellationToken.None);
+
+        Assert.IsType<NotFoundResult>(result);
+    }
+
+    private sealed class RecordingCoordinator : IVoiceSessionTokenService
     {
         public string? RoomName { get; private set; }
         public Guid UserId { get; private set; }
-        public Task<object> CreateOrGetParticipantAccessAsync(string roomName, Guid userId, CancellationToken cancellationToken)
+        public string? FailureCode { get; init; }
+        public Task<VoiceSessionTokenResult> RegisterAndIssueAsync(Guid userId, string deviceId, string type, Guid resourceId, string room, Guid? callId, CancellationToken ct)
         {
-            RoomName = roomName; UserId = userId;
-            return Task.FromResult<object>(new { room = roomName });
+            RoomName = room; UserId = userId;
+            return Task.FromResult(FailureCode is null ? VoiceSessionTokenResult.Success(new { room }) : VoiceSessionTokenResult.Failure(FailureCode));
         }
-        public Task<object> CreateOrGetParticipantAccessAsync(SocialNetwork.Domain.Messaging.Entities.GroupCall call, Guid userId, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
-        public Task<object> CreateOrGetParticipantAccessAsync(SocialNetwork.Domain.Messaging.Entities.PrivateCall call, Guid userId, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
-        public Task ClosePrivateCallRoomAsync(string roomName, CancellationToken cancellationToken) => Task.CompletedTask;
-        public Task<bool> MuteUserAudioAndVerifyAsync(Guid userId, CancellationToken cancellationToken) => Task.FromResult(true);
     }
 
     private sealed class StubCurrentUser(Guid userId) : ICurrentUser

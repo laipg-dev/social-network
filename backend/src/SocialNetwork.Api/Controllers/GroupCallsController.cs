@@ -11,11 +11,12 @@ using SocialNetwork.Infrastructure.Persistence;
 namespace SocialNetwork.Api.Controllers;
 
 [ApiController, Authorize, Route("api/groups/{groupId:guid}/calls")]
-public sealed class GroupCallsController(AppDbContext db, ICurrentUser user, ILiveKitProvider liveKit, IHubContext<RealtimeHub> hub) : ControllerBase
+public sealed class GroupCallsController(AppDbContext db, ICurrentUser user, IVoiceSessionTokenService voiceSessions, IHubContext<RealtimeHub> hub) : ControllerBase
 {
     [HttpPost]
     public async Task<IActionResult> Start(Guid groupId, CancellationToken ct)
     {
+        if (!ValidDeviceId()) return BadRequest(new { code = "VOICE_DEVICE_ID_REQUIRED" });
         var denied = await MembershipError(groupId, ct); if (denied != null) return denied;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({groupId.ToString()}, 0))", ct);
@@ -23,11 +24,11 @@ public sealed class GroupCallsController(AppDbContext db, ICurrentUser user, ILi
         if (existing != null) return Conflict(new { message = "An active call already exists.", callId = existing.Id });
         var call = new GroupCall { ConversationId = groupId, CreatedByUserId = user.UserId, LiveKitRoomName = $"group-{groupId:N}-{Guid.NewGuid():N}" };
         db.GroupCalls.Add(call); db.GroupCallParticipants.Add(new() { CallId = call.Id, UserId = user.UserId });
-        var access = await WithToken(call, ct);
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         await Notify(groupId, "GroupCallStarted", new { call.Id, call.ConversationId, call.StartedAt });
         await Notify(groupId, "GroupCallIncoming", new { callId = call.Id, callerId = user.UserId });
-        return Ok(access);
+        var access = await WithToken(call, ct);
+        return access.Access is null ? Conflict(new { code = access.FailureCode ?? "VOICE_MICROPHONE_MUTE_UNVERIFIED" }) : Ok(access.Access);
     }
 
     [HttpGet("active")]
@@ -49,6 +50,7 @@ public sealed class GroupCallsController(AppDbContext db, ICurrentUser user, ILi
     [HttpPost("join")]
     public async Task<IActionResult> Join(Guid groupId, CancellationToken ct)
     {
+        if (!ValidDeviceId()) return BadRequest(new { code = "VOICE_DEVICE_ID_REQUIRED" });
         var denied = await MembershipError(groupId, ct); if (denied != null) return denied;
         var call = await db.GroupCalls.Include(x => x.Participants).FirstOrDefaultAsync(x => x.ConversationId == groupId && x.Status == "ACTIVE", ct);
         if (call == null) return NotFound(new { message = "No active call." });
@@ -57,7 +59,8 @@ public sealed class GroupCallsController(AppDbContext db, ICurrentUser user, ILi
         await db.SaveChangesAsync(ct);
         await Notify(groupId, "GroupCallParticipantJoined", new { callId = call.Id, userId = user.UserId });
         await Notify(groupId, "GroupCallIncoming", new { callId = call.Id, callerId = call.CreatedByUserId });
-        return Ok(await WithToken(call, ct));
+        var access = await WithToken(call, ct);
+        return access.Access is null ? Conflict(new { code = access.FailureCode ?? "VOICE_MICROPHONE_MUTE_UNVERIFIED" }) : Ok(access.Access);
     }
 
     [HttpPost("leave")]
@@ -100,6 +103,8 @@ public sealed class GroupCallsController(AppDbContext db, ICurrentUser user, ILi
         return isMember ? null : NotFound();
     }
     private Task Notify(Guid groupId, string evt, object payload) => hub.Clients.Group($"direct_conversation:{groupId:N}").SendAsync(evt, payload);
+    private bool ValidDeviceId() { var id = Request.Headers["X-Voice-Device-Id"].ToString(); return !string.IsNullOrWhiteSpace(id) && id.Length <= 100; }
     private object ToDto(GroupCall c) => new { c.Id, c.ConversationId, c.CreatedByUserId, c.StartedAt, c.EndedAt, c.Status, Participants = c.Participants.Where(p => p.LeftAt == null).Select(p => new { p.UserId, p.JoinedAt }) };
-    private Task<object> WithToken(GroupCall c, CancellationToken ct) => liveKit.CreateOrGetParticipantAccessAsync(c, user.UserId, ct);
+    private async Task<VoiceSessionTokenResult> WithToken(GroupCall c, CancellationToken ct) => await voiceSessions.RegisterAndIssueAsync(user.UserId,
+        Request.Headers["X-Voice-Device-Id"].ToString(), "GROUP", c.Id, c.LiveKitRoomName, c.Id, ct);
 }

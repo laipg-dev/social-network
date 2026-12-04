@@ -4,6 +4,7 @@ import type { FeedPage } from '@/features/feed/types'
 import { ApiFailureMessage } from '@/features/auth/pages/form'
 import { postService } from '../services/postService'
 import type { CreatePostInput, Post, UpdatePostInput } from '../types'
+import { profilePostsQueryRoot } from '@/features/users/hooks/profilePostsQuery'
 
 export const postDetailKey = (id: string) => ['post', id] as const
 
@@ -14,6 +15,7 @@ export function useCreatePost() {
     onSuccess: async post => {
       client.setQueryData(postDetailKey(post.id), post)
       await client.invalidateQueries({ queryKey: feedQueryKey })
+      await client.invalidateQueries({ queryKey: profilePostsQueryRoot })
     },
   })
 }
@@ -40,6 +42,7 @@ export function useUpdatePost() {
     },
     onSuccess: async updated => {
       syncPost(updated)
+      await client.invalidateQueries({ queryKey: profilePostsQueryRoot })
     },
     onError: async (_failure, variables) => {
       const latest = await postService.getDetail(variables.id).catch(() => null)
@@ -69,6 +72,7 @@ export function useDeletePost() {
       }))
       client.removeQueries({ queryKey: postDetailKey(id) })
       await client.invalidateQueries({ queryKey: feedQueryKey })
+      await client.invalidateQueries({ queryKey: profilePostsQueryRoot })
     },
   })
 }

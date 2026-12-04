@@ -4,4 +4,4 @@ export interface PrivateCall {
   createdAt: string; expiresAt: string; connectedAt?: string | null; endedAt?: string | null
   otherUser: { id: string; username: string; displayName?: string | null; avatarUrl?: string | null }
 }
-export interface PrivateCallAccess { callId: string; room: string; liveKitUrl: string; token: string; tokenExpiresAt: string }
+export interface PrivateCallAccess { callId: string; room: string; liveKitUrl: string; token: string; tokenExpiresAt: string; sessionId: string; version: number; leaseExpiresAt: string }

@@ -5,6 +5,7 @@ import { Card } from '@/components/ui/Card'
 import { ApiFailureMessage } from '@/features/auth/pages/form'
 import { useVoiceRoom } from '@/features/voice-calls/hooks/useVoiceRoom'
 import type { VoiceCallAccess } from '@/features/voice-calls/types'
+import { voiceConflictMessage } from '@/features/voice-calls/services/voiceSessionCoordinator'
 import { roomService } from '../services/roomService'
 
 export function CommunityVoiceRoom({ communityId, roomId, roomName }: { communityId: string; roomId: string; roomName: string }) {
@@ -21,7 +22,7 @@ export function CommunityVoiceRoom({ communityId, roomId, roomName }: { communit
     setPending(true)
     setError(null)
     try { setAccess(await roomService.voiceToken(communityId, roomId)) }
-    catch (cause) { setError(ApiFailureMessage(cause)) }
+    catch (cause) { setError(voiceConflictMessage(cause) ?? ApiFailureMessage(cause)) }
     finally { requestPending.current = false; setPending(false) }
   }, [access, communityId, roomId])
 

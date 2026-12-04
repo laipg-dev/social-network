@@ -13,7 +13,7 @@ namespace SocialNetwork.Api.Controllers;
 
 [ApiController, Authorize, Route("api/private-calls")]
 public sealed class PrivateCallsController(
-    AppDbContext db, ICurrentUser user, ILiveKitProvider liveKit,
+    AppDbContext db, ICurrentUser user, ILiveKitProvider liveKit, IVoiceSessionTokenService voiceSessions,
     IRealtimeNotifier notifier, IHubContext<RealtimeHub> hub) : ControllerBase
 {
     private static readonly string[] ActiveStates = ["RINGING", "CONNECTING", "CONNECTED"];
@@ -117,6 +117,7 @@ public sealed class PrivateCallsController(
     [HttpPost("{callId:guid}/accept")]
     public async Task<IActionResult> Accept(Guid callId, CancellationToken ct)
     {
+        if (!ValidDeviceId()) return BadRequest(new { code = "VOICE_DEVICE_ID_REQUIRED" });
         var call = await FindForUser(callId, ct);
         if (call is null) return NotFound();
         if (call.CalleeId != user.UserId) return Forbid();
@@ -127,11 +128,11 @@ public sealed class PrivateCallsController(
         await Publish(call, "PrivateCallConnecting", ct);
         try
         {
-            if (!await liveKit.MuteUserAudioAndVerifyAsync(user.UserId, ct))
-                return Conflict(new { code = "VOICE_MICROPHONE_MUTE_UNVERIFIED", message = "Your microphone could not be verified as muted in other voice sessions. Leave those sessions and try again." });
-            var access = await liveKit.CreateOrGetParticipantAccessAsync(call, user.UserId, ct);
+            var access = await voiceSessions.RegisterAndIssueAsync(user.UserId, Request.Headers["X-Voice-Device-Id"].ToString(),
+                "PRIVATE", call.Id, call.LiveKitRoomName, call.Id, ct);
+            if (access.Access is null) return Conflict(new { code = access.FailureCode ?? "VOICE_MICROPHONE_MUTE_UNVERIFIED", message = "Voice session ownership or microphone safety could not be verified." });
             if (!await IsJoinable(call.Id, ct)) { await CloseRoomBestEffort(call.LiveKitRoomName, ct); return Conflict(new { message = "The call has ended." }); }
-            return Ok(access);
+            return Ok(access.Access);
         }
         catch { await TransitionFailure(call, ct); return StatusCode(503, new { message = "Call media service is unavailable." }); }
     }
@@ -159,21 +160,23 @@ public sealed class PrivateCallsController(
     [HttpPost("{callId:guid}/token")]
     public async Task<IActionResult> Token(Guid callId, CancellationToken ct)
     {
+        if (!ValidDeviceId()) return BadRequest(new { code = "VOICE_DEVICE_ID_REQUIRED" });
         var call = await FindForUser(callId, ct);
         if (call is null) return NotFound();
         if (call.Status is not ("CONNECTING" or "CONNECTED")) return Conflict(new { message = "The call has not been accepted or has ended." });
+        VoiceSessionTokenResult access;
         try
         {
-            if (!await liveKit.MuteUserAudioAndVerifyAsync(user.UserId, ct))
-                return Conflict(new { code = "VOICE_MICROPHONE_MUTE_UNVERIFIED", message = "Your microphone could not be verified as muted in other voice sessions. Leave those sessions and try again." });
+            access = await voiceSessions.RegisterAndIssueAsync(user.UserId, Request.Headers["X-Voice-Device-Id"].ToString(),
+                "PRIVATE", call.Id, call.LiveKitRoomName, call.Id, ct);
+            if (access.Access is null) return Conflict(new { code = access.FailureCode ?? "VOICE_MICROPHONE_MUTE_UNVERIFIED", message = "Voice session ownership or microphone safety could not be verified." });
         }
         catch
         {
             return StatusCode(503, new { code = "VOICE_MEDIA_VERIFICATION_UNAVAILABLE", message = "Microphone safety could not be verified. The call cannot connect yet." });
         }
-        var access = await liveKit.CreateOrGetParticipantAccessAsync(call, user.UserId, ct);
         if (!await IsJoinable(call.Id, ct)) { await CloseRoomBestEffort(call.LiveKitRoomName, ct); return Conflict(new { message = "The call has ended." }); }
-        return Ok(access);
+        return Ok(access.Access);
     }
 
     private async Task<IActionResult> FinishRinging(Guid id, string target, string eventName, bool callerOnly, CancellationToken ct, bool allowConnected = false)
@@ -245,6 +248,7 @@ public sealed class PrivateCallsController(
 
     private Task<bool> IsJoinable(Guid id, CancellationToken ct) => db.PrivateCalls.AsNoTracking()
         .AnyAsync(x => x.Id == id && (x.Status == "CONNECTING" || x.Status == "CONNECTED"), ct);
+    private bool ValidDeviceId() { var id = Request.Headers["X-Voice-Device-Id"].ToString(); return !string.IsNullOrWhiteSpace(id) && id.Length <= 100; }
 
     private async Task<object> ToDto(PrivateCall c, CancellationToken ct)
     {

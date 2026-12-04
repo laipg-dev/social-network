@@ -1,11 +1,12 @@
 ﻿import { apiClient } from '@/services/api/client'
 import type { Room, RoomMessage, RoomMessagePage, RoomMember, RoomPermissionOverride } from '../types'
 import type { VoiceCallAccess } from '@/features/voice-calls/types'
+import { voiceDeviceConfig } from '@/features/voice-calls/services/voiceSessionCoordinator'
 const base = (roomId: string) => `/api/rooms/${encodeURIComponent(roomId)}/messages`
 export const roomService = {
   list: (communityId: string) => apiClient.get<Room[]>(`/api/communities/${encodeURIComponent(communityId)}/rooms`).then(r => r.data),
   get: (communityId: string, roomId: string) => apiClient.get<Room>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}`).then(r => r.data),
-  voiceToken: (communityId: string, roomId: string) => apiClient.post<VoiceCallAccess>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}/voice/token`).then(r => r.data),
+  voiceToken: (communityId: string, roomId: string) => apiClient.post<VoiceCallAccess>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}/voice/token`, undefined, voiceDeviceConfig()).then(r => r.data),
   create: (communityId: string, body: { name: string; description: string | null; type: string; isPublic: boolean }) => apiClient.post<Room>(`/api/communities/${encodeURIComponent(communityId)}/rooms`, body).then(r => r.data),
   update: (communityId: string, roomId: string, body: { name: string; description: string | null; type: string; isPublic: boolean; position: number }) => apiClient.put<Room>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}`, body).then(r => r.data),
   updateStatus: (communityId: string, roomId: string, status: string) => apiClient.patch<Room>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}/status`, { status }).then(r => r.data),

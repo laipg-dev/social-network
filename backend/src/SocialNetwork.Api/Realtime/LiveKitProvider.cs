@@ -11,7 +11,6 @@ public sealed class LiveKitProvider(IConfiguration config, IHttpClientFactory cl
 {
     public async Task<bool> MuteUserAudioAndVerifyAsync(Guid userId, CancellationToken ct)
     {
-        var endpoint = config["LiveKit:Url"] ?? throw new InvalidOperationException("LiveKit:Url is not configured.");
         var identity = userId.ToString();
         var rooms = await TwirpAsync("livekit.RoomService/ListRooms", new { }, new { roomList = true }, ct);
         foreach (var room in rooms.RootElement.GetProperty("rooms").EnumerateArray())
@@ -30,8 +29,10 @@ public sealed class LiveKitProvider(IConfiguration config, IHttpClientFactory cl
                     if (!string.Equals(source, "MICROPHONE", StringComparison.OrdinalIgnoreCase) && !string.Equals(kind, "AUDIO", StringComparison.OrdinalIgnoreCase)) continue;
                     var sid = track.TryGetProperty("sid", out var trackSid) ? trackSid.GetString() : null;
                     if (string.IsNullOrWhiteSpace(sid)) return false;
+                    var participantIdentity = participant.GetProperty("identity").GetString();
+                    if (string.IsNullOrWhiteSpace(participantIdentity)) return false;
                     if (!(track.TryGetProperty("muted", out var muted) && muted.ValueKind == JsonValueKind.True))
-                        await TwirpAsync("livekit.RoomService/MutePublishedTrack", new { room = roomName, identity, track_sid = sid, muted = true }, new { roomAdmin = true, room = roomName }, ct);
+                        await TwirpAsync("livekit.RoomService/MutePublishedTrack", new { room = roomName, identity = participantIdentity, track_sid = sid, muted = true }, new { roomAdmin = true, room = roomName }, ct);
                 }
             }
         }
@@ -51,9 +52,77 @@ public sealed class LiveKitProvider(IConfiguration config, IHttpClientFactory cl
                 {
                     var source = track.TryGetProperty("source", out var src) ? src.GetString() : null;
                     var kind = track.TryGetProperty("type", out var typ) ? typ.GetString() : null;
-                    if ((!string.Equals(source, "MICROPHONE", StringComparison.OrdinalIgnoreCase) && !string.Equals(kind, "AUDIO", StringComparison.OrdinalIgnoreCase)) || !track.TryGetProperty("muted", out var muted) || muted.ValueKind != JsonValueKind.True) return false;
+                    if ((string.Equals(source, "MICROPHONE", StringComparison.OrdinalIgnoreCase) || string.Equals(kind, "AUDIO", StringComparison.OrdinalIgnoreCase))
+                        && (!track.TryGetProperty("muted", out var muted) || muted.ValueKind != JsonValueKind.True)) return false;
                 }
             }
+        }
+        return true;
+    }
+
+    public async Task<bool?> IsUserAudioUnmutedAndVerifyAsync(Guid userId, string roomName, string participantIdentity, CancellationToken ct)
+    {
+        var rooms = await TwirpAsync("livekit.RoomService/ListParticipants", new { room = roomName }, new { roomAdmin = true, room = roomName }, ct);
+        foreach (var participant in rooms.RootElement.GetProperty("participants").EnumerateArray())
+        {
+            var identity = participant.TryGetProperty("identity", out var id) ? id.GetString() : null;
+            if (!string.Equals(identity, participantIdentity, StringComparison.Ordinal)) continue;
+            if (!IsUserIdentity(participant, userId.ToString(), userId)) return false;
+            if (!participant.TryGetProperty("tracks", out var tracks) || tracks.ValueKind != JsonValueKind.Array) return null;
+            var audio = tracks.EnumerateArray().Where(track =>
+            {
+                var source = track.TryGetProperty("source", out var src) ? src.GetString() : null;
+                var kind = track.TryGetProperty("type", out var typ) ? typ.GetString() : null;
+                return string.Equals(source, "MICROPHONE", StringComparison.OrdinalIgnoreCase) || string.Equals(kind, "AUDIO", StringComparison.OrdinalIgnoreCase);
+            }).ToArray();
+            if (audio.Length == 0 || audio.Any(track => !track.TryGetProperty("muted", out _))) return null;
+            return audio.Any(track => track.GetProperty("muted").ValueKind == JsonValueKind.False);
+        }
+        return null;
+    }
+
+    public async Task<bool> MuteParticipantAudioAndVerifyAsync(Guid userId, string roomName, string participantIdentity, CancellationToken ct)
+        => await SetParticipantAudioMutedAndVerifyAsync(userId, roomName, participantIdentity, true, ct);
+
+    public async Task<bool> SetParticipantAudioMutedAndVerifyAsync(Guid userId, string roomName, string participantIdentity, bool mutedState, CancellationToken ct)
+    {
+        async Task<JsonDocument> Participants() => await TwirpAsync("livekit.RoomService/ListParticipants", new { room = roomName }, new { roomAdmin = true, room = roomName }, ct);
+        using var before = await Participants();
+        var found = false;
+        foreach (var participant in before.RootElement.GetProperty("participants").EnumerateArray())
+        {
+            var identity = participant.TryGetProperty("identity", out var id) ? id.GetString() : null;
+            if (!string.Equals(identity, participantIdentity, StringComparison.Ordinal)) continue;
+            if (!IsUserIdentity(participant, userId.ToString(), userId)) return false;
+            found = true;
+            if (!participant.TryGetProperty("tracks", out var tracks) || tracks.ValueKind != JsonValueKind.Array) return false;
+            foreach (var track in tracks.EnumerateArray())
+            {
+                var source = track.TryGetProperty("source", out var src) ? src.GetString() : null;
+                var kind = track.TryGetProperty("type", out var typ) ? typ.GetString() : null;
+                if (!string.Equals(source, "MICROPHONE", StringComparison.OrdinalIgnoreCase) && !string.Equals(kind, "AUDIO", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!track.TryGetProperty("sid", out var sid) || string.IsNullOrWhiteSpace(sid.GetString())) return false;
+                if (!track.TryGetProperty("muted", out var muted) || (muted.ValueKind == JsonValueKind.True) != mutedState)
+                    await TwirpAsync("livekit.RoomService/MutePublishedTrack", new { room = roomName, identity = participantIdentity, track_sid = sid.GetString(), muted = mutedState }, new { roomAdmin = true, room = roomName }, ct);
+            }
+        }
+        // A participant that has already left cannot publish audio. Treat this as
+        // verified safe cleanup so disconnect/release ordering does not strand a lease.
+        if (!found) return true;
+        using var after = await Participants();
+        foreach (var participant in after.RootElement.GetProperty("participants").EnumerateArray())
+        {
+            var identity = participant.TryGetProperty("identity", out var id) ? id.GetString() : null;
+            if (!string.Equals(identity, participantIdentity, StringComparison.Ordinal)) continue;
+            if (!IsUserIdentity(participant, userId.ToString(), userId) || !participant.TryGetProperty("tracks", out var tracks) || tracks.ValueKind != JsonValueKind.Array) return false;
+            foreach (var track in tracks.EnumerateArray())
+            {
+                var source = track.TryGetProperty("source", out var src) ? src.GetString() : null;
+                var kind = track.TryGetProperty("type", out var typ) ? typ.GetString() : null;
+                if ((string.Equals(source, "MICROPHONE", StringComparison.OrdinalIgnoreCase) || string.Equals(kind, "AUDIO", StringComparison.OrdinalIgnoreCase))
+                    && (!track.TryGetProperty("muted", out var actualMuted) || (actualMuted.ValueKind == JsonValueKind.True) != mutedState)) return false;
+            }
+            return true;
         }
         return true;
     }
@@ -82,23 +151,7 @@ public sealed class LiveKitProvider(IConfiguration config, IHttpClientFactory cl
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
     }
 
-    public async Task<object> CreateOrGetParticipantAccessAsync(GroupCall call, Guid userId, CancellationToken ct)
-        => await CreateOrGetParticipantAccessAsync(call.LiveKitRoomName, userId, call.Id, ct);
-
-    public async Task<object> CreateOrGetParticipantAccessAsync(PrivateCall call, Guid userId, CancellationToken ct)
-    {
-        if (userId != call.CallerId && userId != call.CalleeId)
-            throw new UnauthorizedAccessException("User is not a participant in this private call.");
-        return await CreateOrGetParticipantAccessAsync(call.LiveKitRoomName, userId, call.Id, TimeSpan.FromMinutes(1), $"call-{call.Id:N}-{userId:N}", ct);
-    }
-
-    public async Task<object> CreateOrGetParticipantAccessAsync(string roomName, Guid userId, CancellationToken ct)
-        => await CreateOrGetParticipantAccessAsync(roomName, userId, (Guid?)null, ct);
-
-    private async Task<object> CreateOrGetParticipantAccessAsync(string roomName, Guid userId, Guid? callId, CancellationToken ct)
-        => await CreateOrGetParticipantAccessAsync(roomName, userId, callId, TimeSpan.FromMinutes(15), userId.ToString(), ct);
-
-    private async Task<object> CreateOrGetParticipantAccessAsync(string roomName, Guid userId, Guid? callId, TimeSpan tokenLifetime, string participantIdentity, CancellationToken ct)
+    public async Task<object> CreateOrGetParticipantAccessAsync(string roomName, Guid userId, string participantIdentity, Guid? callId, CancellationToken ct)
     {
         var endpoint = config["LiveKit:Url"] ?? throw new InvalidOperationException("LiveKit:Url is not configured.");
         var key = config["LiveKit:ApiKey"] ?? throw new InvalidOperationException("LiveKit:ApiKey is not configured.");
@@ -108,7 +161,7 @@ public sealed class LiveKitProvider(IConfiguration config, IHttpClientFactory cl
         var handler = new JwtSecurityTokenHandler();
         string Write(string subject, object grant, DateTime expiry) => handler.WriteToken(new JwtSecurityToken(key, "livekit",
             new[] { new Claim("sub", subject), new Claim("video", System.Text.Json.JsonSerializer.Serialize(grant), Microsoft.IdentityModel.JsonWebTokens.JsonClaimValueTypes.Json) }, now.UtcDateTime, expiry, credentials));
-        var expiresAt = now.Add(tokenLifetime);
+        var expiresAt = now.Add(callId.HasValue ? TimeSpan.FromMinutes(1) : TimeSpan.FromMinutes(15));
         var participantToken = Write(participantIdentity, new { roomJoin = true, room = roomName, canPublish = true, canSubscribe = true, canPublishData = false, canUpdateOwnMetadata = false, canPublishSources = new[] { "microphone" } }, expiresAt.UtcDateTime);
         var url = endpoint.Replace("ws://", "http://").Replace("wss://", "https://").TrimEnd('/');
         using var request = new HttpRequestMessage(HttpMethod.Post, url + "/twirp/livekit.RoomService/CreateRoom") { Content = JsonContent.Create(new { name = roomName, empty_timeout = 60 }) };

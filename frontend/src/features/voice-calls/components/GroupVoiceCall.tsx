@@ -3,6 +3,7 @@ import { Mic, MicOff, Phone, PhoneOff } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { useAuth } from '@/features/auth/hooks/context'
 import { voiceCallService } from '../services/voiceCallService'
+import { voiceConflictMessage } from '../services/voiceSessionCoordinator'
 import { useVoiceRoom } from '../hooks/useVoiceRoom'
 import type { ActiveVoiceCall, VoiceCallAccess } from '../types'
 
@@ -33,7 +34,7 @@ export function GroupVoiceCall({ groupId }: { groupId: string }) {
       await refresh()
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : ''
-      setError(message.includes('409') || message.toLowerCase().includes('active call') ? 'A group call is already active. Refresh to join it.' : message.includes('404') ? 'There is no active call to join, or this group is unavailable.' : 'Could not start or join the group call. Check your group access and try again.')
+      setError(voiceConflictMessage(cause) ?? (message.toLowerCase().includes('active call') ? 'A group call is already active. Refresh to join it.' : message.includes('404') ? 'There is no active call to join, or this group is unavailable.' : 'Could not start or join the group call. Check your group access and try again.'))
       await refresh()
     } finally { setPending(false) }
   }

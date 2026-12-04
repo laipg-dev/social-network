@@ -34,7 +34,7 @@ export function PrivateCallCenter() {
     try {
       const latest = await privateCallService.active()
       setCall(latest)
-      if (!latest || terminal.has(latest.status)) { setAccess(null); releasePrivateCallMicrophoneLock(); return }
+      if (!latest || terminal.has(latest.status)) { setAccess(null); return }
       if (latest.status !== 'RINGING' && !access && !tokenInFlight.current) {
         tokenInFlight.current = true
         try { await activatePrivateCallMicrophoneLock(); setAccess(await privateCallService.token(latest.callId)) }

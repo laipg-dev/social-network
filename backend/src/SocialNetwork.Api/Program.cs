@@ -76,6 +76,7 @@ builder.Services.AddCorsPolicy(
 builder.Services.AddSignalR();
 builder.Services.AddHttpClient();
 builder.Services.AddScoped<ILiveKitProvider, LiveKitProvider>();
+builder.Services.AddScoped<IVoiceSessionTokenService, VoiceSessionTokenService>();
 builder.Services.AddScoped<
     IRealtimeNotifier,
     SignalRRealtimeNotifier>();
