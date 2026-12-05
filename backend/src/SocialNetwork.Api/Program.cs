@@ -33,8 +33,18 @@ using SocialNetwork.Infrastructure.Messaging;
 using SocialNetwork.Application.Content.Messaging.DirectMessages;
 using SocialNetwork.Domain.Messaging.Entities;
 using SocialNetwork.Api.Realtime;
+using SocialNetwork.Api.Configuration;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 var builder = WebApplication.CreateBuilder(args);
+
+if (builder.Environment.IsProduction())
+    ProductionConfiguration.Validate(builder.Configuration);
+
+var railwayUrls = ProductionConfiguration.GetRailwayUrls(builder.Configuration["PORT"]);
+if (railwayUrls is not null)
+    builder.WebHost.UseUrls(railwayUrls);
 
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole();
@@ -68,6 +78,7 @@ builder.Services.AddRateLimiter(options =>
 builder.Services.AddSwaggerDocumentation();
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddProblemDetails();
+builder.Services.AddHealthChecks();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddApiValidation();
 builder.Services.AddJwtAuthentication(builder.Configuration);
@@ -136,7 +147,11 @@ if (app.Environment.IsDevelopment())
 
 app.UseExceptionHandler();
 
-app.UseHttpsRedirection();
+// Railway terminates public HTTPS at its edge. Do not redirect using the internal HTTP
+// scheme: forwarded headers are intentionally not trusted because Railway proxy IPs
+// are not stable and private-network peers can connect directly.
+if (!app.Environment.IsProduction())
+    app.UseHttpsRedirection();
 
 app.UseCors(CorsExtensions.PolicyName);
 
@@ -146,6 +161,11 @@ app.UseAuthorization();
 app.UseRateLimiter();
     
 app.MapControllers();
+app.MapHealthChecks("/health", new HealthCheckOptions
+{
+    ResultStatusCodes = { [HealthStatus.Healthy] = StatusCodes.Status200OK },
+    ResponseWriter = static (context, _) => context.Response.WriteAsync("healthy")
+}).AllowAnonymous();
 
 app.MapHub<RealtimeHub>("/hubs/realtime", options => options.CloseOnAuthenticationExpiration = true);
 app.Run();

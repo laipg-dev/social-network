@@ -4,9 +4,20 @@ export interface RealtimeCredentials {
   getAccessToken: () => string | null | Promise<string | null>
 }
 
+function getRealtimeHubUrl(): string {
+  const configuredHubUrl = import.meta.env.VITE_SIGNALR_HUB_URL?.trim()
+  if (configuredHubUrl) return configuredHubUrl
+  const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
+  const apiBaseUrl = configuredApiBaseUrl || (import.meta.env.DEV ? 'http://localhost:5201' : '')
+  if (!apiBaseUrl) {
+    throw new Error('VITE_API_BASE_URL must be configured to create the production SignalR connection.')
+  }
+  return `${apiBaseUrl.replace(/\/+$/, '')}/hubs/realtime`
+}
+
 /** Creates a connection on demand. No connection starts until the caller explicitly starts it. */
 export function createRealtimeConnection(credentials: RealtimeCredentials): HubConnection {
-  const url = import.meta.env.VITE_SIGNALR_HUB_URL ?? `${import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:5201'}/hubs/realtime`
+  const url = getRealtimeHubUrl()
   const connection = new HubConnectionBuilder()
     .withUrl(url, { accessTokenFactory: async () => (await credentials.getAccessToken()) ?? '' })
     .withAutomaticReconnect()

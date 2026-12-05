@@ -14,6 +14,9 @@ public static class CorsExtensions
                 .Get<string[]>()
             ?? Array.Empty<string>();
 
+        if (allowedOrigins.Any(origin => origin.Contains('*')))
+            throw new InvalidOperationException("Cors:AllowedOrigins cannot contain wildcard origins when credentials are enabled.");
+
         services.AddCors(options =>
         {
             options.AddPolicy(PolicyName, policy =>

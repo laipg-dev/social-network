@@ -77,21 +77,52 @@ public class PostsController : ControllerBase
         [FromQuery] Guid? communityId,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
-        CancellationToken cancellationToken = default) =>
-        Ok(await _postService.GetPageAsync(communityId, page, pageSize, _currentUser.IsAuthenticated ? _currentUser.UserId : null, cancellationToken));
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _postService.GetPageAsync(communityId, page, pageSize,
+            _currentUser.IsAuthenticated ? _currentUser.UserId : null, cancellationToken);
+        return Ok(await IncludeMediaAsync(result, cancellationToken));
+    }
 
     [HttpGet("{id:guid}")]
     [AllowAnonymous]
-    public async Task<ActionResult<PostResponse>> GetById(Guid id, CancellationToken cancellationToken) =>
-        Ok(await _postService.GetByIdAsync(id, _currentUser.IsAuthenticated ? _currentUser.UserId : null, cancellationToken));
+    public async Task<ActionResult<PostResponse>> GetById(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _postService.GetByIdAsync(id,
+            _currentUser.IsAuthenticated ? _currentUser.UserId : null, cancellationToken);
+        return Ok(await IncludeMediaAsync(result, cancellationToken));
+    }
 
     [HttpGet("users/{userId:guid}")]
     [AllowAnonymous]
-    public async Task<ActionResult<PostPageResponse>> GetByUser(Guid userId,[FromQuery]int page=1,[FromQuery]int pageSize=20,CancellationToken ct=default)=>Ok(await _postService.GetByUserAsync(userId,_currentUser.IsAuthenticated?_currentUser.UserId:null,page,pageSize,ct));
+    public async Task<ActionResult<PostPageResponse>> GetByUser(Guid userId,[FromQuery]int page=1,[FromQuery]int pageSize=20,CancellationToken ct=default)
+    {
+        var result = await _postService.GetByUserAsync(userId, _currentUser.IsAuthenticated ? _currentUser.UserId : null, page, pageSize, ct);
+        return Ok(await IncludeMediaAsync(result, ct));
+    }
 
     [HttpGet("search")]
     [AllowAnonymous]
-    public async Task<ActionResult<PostPageResponse>> Search([FromQuery]string q,[FromQuery]int page=1,[FromQuery]int pageSize=20,CancellationToken ct=default)=>Ok(await _postService.SearchAsync(q,_currentUser.IsAuthenticated?_currentUser.UserId:null,page,pageSize,ct));
+    public async Task<ActionResult<PostPageResponse>> Search([FromQuery]string q,[FromQuery]int page=1,[FromQuery]int pageSize=20,CancellationToken ct=default)
+    {
+        var result = await _postService.SearchAsync(q, _currentUser.IsAuthenticated ? _currentUser.UserId : null, page, pageSize, ct);
+        return Ok(await IncludeMediaAsync(result, ct));
+    }
+
+    private async Task<PostResponse> IncludeMediaAsync(PostResponse post, CancellationToken cancellationToken)
+    {
+        post.Media = await _mediaService.GetForPostAsync(post.Id,
+            _currentUser.IsAuthenticated ? _currentUser.UserId : null,
+            new Uri($"{Request.Scheme}://{Request.Host}"), cancellationToken);
+        return post;
+    }
+
+    private async Task<PostPageResponse> IncludeMediaAsync(PostPageResponse page, CancellationToken cancellationToken)
+    {
+        foreach (var post in page.Items)
+            await IncludeMediaAsync(post, cancellationToken);
+        return page;
+    }
 
     [Authorize]
     [HttpPut("{id:guid}")]

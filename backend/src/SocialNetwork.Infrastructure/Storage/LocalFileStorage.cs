@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using System.Security.Cryptography;
 using System.Text;
+using System.Net.Http.Headers;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging;
@@ -48,11 +49,15 @@ public sealed class LocalFileStorage : IStorageService
             await using var output = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                 bufferSize: 81920, options: FileOptions.Asynchronous | FileOptions.SequentialScan);
             await file.Content.CopyToAsync(output, cancellationToken);
+            var contentType = NormalizeContentType(file.ContentType) ?? "application/octet-stream";
+            await File.WriteAllTextAsync(GetContentTypePath(fullPath), contentType, Encoding.UTF8, cancellationToken);
         }
         catch (Exception uploadError)
         {
             try { if (File.Exists(fullPath)) File.Delete(fullPath); }
             catch (Exception cleanupError) { _logger.LogError(cleanupError, "Failed to remove partial upload object {StorageKey}", storageKey); }
+            try { if (File.Exists(GetContentTypePath(fullPath))) File.Delete(GetContentTypePath(fullPath)); }
+            catch (Exception cleanupError) { _logger.LogError(cleanupError, "Failed to remove partial metadata for object {StorageKey}", storageKey); }
             _logger.LogError(uploadError, "Local storage upload failed for object {StorageKey}", storageKey);
             throw;
         }
@@ -64,6 +69,8 @@ public sealed class LocalFileStorage : IStorageService
         cancellationToken.ThrowIfCancellationRequested();
         var path = ResolvePath(storageKey);
         if (File.Exists(path)) File.Delete(path);
+        var contentTypePath = GetContentTypePath(path);
+        if (File.Exists(contentTypePath)) File.Delete(contentTypePath);
         return Task.CompletedTask;
     }
 
@@ -73,11 +80,20 @@ public sealed class LocalFileStorage : IStorageService
         return Task.FromResult(File.Exists(ResolvePath(storageKey)));
     }
 
-    public Task<StorageObjectMetadata?> GetMetadataAsync(string storageKey, CancellationToken cancellationToken = default)
+    public async Task<StorageObjectMetadata?> GetMetadataAsync(string storageKey, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var info = new FileInfo(ResolvePath(storageKey));
-        return Task.FromResult(info.Exists ? new StorageObjectMetadata(storageKey, info.Length, info.LastWriteTimeUtc) : null);
+        if (!info.Exists) return null;
+        var contentTypePath = GetContentTypePath(info.FullName);
+        string? contentType = null;
+        if (File.Exists(contentTypePath))
+        {
+            var persisted = await File.ReadAllTextAsync(contentTypePath, cancellationToken);
+            contentType = NormalizeContentType(persisted);
+        }
+        contentType ??= await DetectContentTypeAsync(info.FullName, cancellationToken);
+        return new StorageObjectMetadata(storageKey, info.Length, info.LastWriteTimeUtc, contentType);
     }
 
     public Task<SignedStorageUrl> CreateSignedUrlAsync(string storageKey, Uri requestBaseUri, CancellationToken cancellationToken = default)
@@ -132,5 +148,22 @@ public sealed class LocalFileStorage : IStorageService
     {
         if (string.IsNullOrWhiteSpace(category) || !CategoryPattern.IsMatch(category))
             throw new ArgumentException("Storage category must be a lowercase logical name.", nameof(category));
+    }
+
+    private static string GetContentTypePath(string objectPath) => objectPath + ".content-type";
+
+    private static string? NormalizeContentType(string? contentType) =>
+        MediaTypeHeaderValue.TryParse(contentType, out var parsed) ? parsed.MediaType : null;
+
+    private static async Task<string?> DetectContentTypeAsync(string path, CancellationToken cancellationToken)
+    {
+        var header = new byte[12];
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 12, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var count = await stream.ReadAsync(header.AsMemory(), cancellationToken);
+        if (count >= 3 && header[0] == 0xff && header[1] == 0xd8 && header[2] == 0xff) return "image/jpeg";
+        if (count >= 8 && header.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })) return "image/png";
+        if (count >= 6 && Encoding.ASCII.GetString(header, 0, 6) is "GIF87a" or "GIF89a") return "image/gif";
+        if (count >= 12 && Encoding.ASCII.GetString(header, 0, 4) == "RIFF" && Encoding.ASCII.GetString(header, 8, 4) == "WEBP") return "image/webp";
+        return null;
     }
 }

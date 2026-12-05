@@ -136,7 +136,19 @@ public sealed class PostMediaService(
         var responses = new List<PostMediaResponse>();
         foreach (var media in await dbContext.PostMedia.AsNoTracking().Where(media => media.PostId == postId)
                      .OrderBy(media => media.Position).ThenBy(media => media.CreatedAt).ToListAsync(cancellationToken))
-            responses.Add(await MapAsync(media, requestBaseUri, cancellationToken));
+        {
+            try
+            {
+                responses.Add(await MapAsync(media, requestBaseUri, cancellationToken));
+            }
+            catch (FileNotFoundException exception)
+            {
+                // Preserve the database row for repair, but do not let one missing object fail the whole feed.
+                logger.LogWarning(exception,
+                    "Stored media object is missing; omitting media from response. PostId={PostId}, MediaId={MediaId}, StorageKey={StorageKey}",
+                    postId, media.Id, media.StorageKey);
+            }
+        }
         return responses;
     }
 
@@ -145,7 +157,17 @@ public sealed class PostMediaService(
         var media = await dbContext.PostMedia.AsNoTracking().SingleOrDefaultAsync(x => x.Id == mediaId && x.PostId == postId, cancellationToken)
             ?? throw new NotFoundException("Post media", mediaId);
         await postAccess.EnsureCanViewAsync(media.PostId, viewerId, cancellationToken);
-        return await MapAsync(media, requestBaseUri, cancellationToken);
+        try
+        {
+            return await MapAsync(media, requestBaseUri, cancellationToken);
+        }
+        catch (FileNotFoundException exception)
+        {
+            logger.LogWarning(exception,
+                "Stored media object is missing. PostId={PostId}, MediaId={MediaId}, StorageKey={StorageKey}",
+                postId, media.Id, media.StorageKey);
+            throw new NotFoundException("Post media", mediaId);
+        }
     }
 
     private async Task<PostMediaResponse> MapAsync(PostMedia media, Uri requestBaseUri, CancellationToken cancellationToken)

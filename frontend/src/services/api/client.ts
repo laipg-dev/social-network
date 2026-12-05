@@ -2,6 +2,15 @@ import axios from 'axios'
 import type { InternalAxiosRequestConfig } from 'axios'
 import { toApiFailure } from './apiError'
 
+function getApiBaseUrl(): string {
+  const configuredUrl = import.meta.env.VITE_API_BASE_URL?.trim()
+  if (configuredUrl) return configuredUrl
+  if (import.meta.env.PROD) {
+    throw new Error('VITE_API_BASE_URL must be configured to build the production frontend.')
+  }
+  return 'http://localhost:5201'
+}
+
 export type AccessTokenProvider = () => string | null | undefined
 export type UnauthorizedRecovery = (url: string) => Promise<boolean>
 let accessTokenProvider: AccessTokenProvider = () => undefined
@@ -18,7 +27,7 @@ export function configureUnauthorizedRecovery(recovery: UnauthorizedRecovery) {
 }
 
 export const apiClient = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:5201',
+  baseURL: getApiBaseUrl(),
   headers: { Accept: 'application/json' },
   timeout: 30_000,
 })

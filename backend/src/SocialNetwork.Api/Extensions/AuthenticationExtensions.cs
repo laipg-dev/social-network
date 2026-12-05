@@ -12,7 +12,10 @@ public static class AuthenticationExtensions {
  public static IServiceCollection AddJwtAuthentication(this IServiceCollection services,IConfiguration configuration) {
   var section=configuration.GetSection(JwtOptions.SectionName);
   var jwt=section.Get<JwtOptions>()??throw new InvalidOperationException("JWT configuration is missing.");
-  if(string.IsNullOrWhiteSpace(jwt.Secret)||jwt.Secret.Length<32) throw new InvalidOperationException("Jwt:Secret must contain at least 32 characters.");
+  if(string.IsNullOrWhiteSpace(jwt.Secret)||System.Text.Encoding.UTF8.GetByteCount(jwt.Secret)<32) throw new InvalidOperationException("Jwt:Secret must contain at least 32 UTF-8 bytes.");
+  if(string.IsNullOrWhiteSpace(jwt.Issuer)) throw new InvalidOperationException("Jwt:Issuer is required.");
+  if(string.IsNullOrWhiteSpace(jwt.Audience)) throw new InvalidOperationException("Jwt:Audience is required.");
+  if(jwt.AccessTokenExpirationMinutes is < 1 or > 1440) throw new InvalidOperationException("Jwt:AccessTokenExpirationMinutes must be between 1 and 1440.");
   services.Configure<JwtOptions>(section);
   services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options=>{
    options.MapInboundClaims=false;

@@ -66,6 +66,19 @@ public sealed class LocalFileStorageTests : IDisposable
         Assert.False(await _storage.ExistsAsync(key));
     }
 
+    [Fact]
+    public async Task MetadataPreservesContentTypeForMediaDelivery()
+    {
+        await using var stream = new MemoryStream([1, 2, 3]);
+        var stored = await _storage.UploadAsync(new FileUploadRequest(stream, "photo.webp", "image/webp", stream.Length), "posts");
+
+        var metadata = await _storage.GetMetadataAsync(stored.StorageKey);
+        Assert.Equal("image/webp", metadata?.ContentType);
+
+        await _storage.DeleteAsync(stored.StorageKey);
+        Assert.Null(await _storage.GetMetadataAsync(stored.StorageKey));
+    }
+
     private async Task<string> UploadAsync(string payload)
     {
         await using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(payload));

@@ -3,6 +3,7 @@ import { Avatar } from '@/components/ui/Avatar'
 import { Card } from '@/components/ui/Card'
 import type { FeedPost } from '../types'
 import { PostReactionControl } from '@/features/reactions/components/PostReactionControl'
+import { PostMediaGallery } from '@/features/posts/components/PostMediaGallery'
 
 function relativeTime(value: string) {
   const time = new Date(value).getTime()
@@ -41,7 +42,7 @@ export function FeedPostCard({ post }: { post: FeedPost }) {
         </div>
       </header>
       {post.content ? <p className="mt-4 whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">{post.content}</p> : <p className="mt-4 text-sm italic text-muted-foreground">Shared a post</p>}
-      {post.media && post.media.length > 0 && <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">{post.media.map(media => media.url ? <img key={media.id} src={media.url} alt="Post attachment" className="max-h-72 w-full rounded-xl object-cover" loading="lazy"/> : <div key={media.id} className="grid min-h-24 place-items-center rounded-xl bg-slate-50 text-xs text-muted-foreground">Image unavailable</div>)}</div>}
+      {post.media && post.media.length > 0 && <PostMediaGallery postId={post.id} media={post.media} />}
       {post.communityId && <p className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground">Community post</p>}
     </article>
     </div>

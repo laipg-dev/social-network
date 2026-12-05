@@ -17,7 +17,19 @@ public sealed class MediaDeliveryController(IStorageService storage) : Controlle
         try
         {
             var stream = await storage.OpenSignedReadAsync($"{category}/{objectId}", expires, token, cancellationToken);
-            return File(stream, "application/octet-stream", enableRangeProcessing: true);
+            try
+            {
+                var metadata = await storage.GetMetadataAsync($"{category}/{objectId}", cancellationToken);
+                var contentType = System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(metadata?.ContentType, out var parsed)
+                    ? parsed.MediaType ?? "application/octet-stream"
+                    : "application/octet-stream";
+                return File(stream, contentType, enableRangeProcessing: true);
+            }
+            catch
+            {
+                await stream.DisposeAsync();
+                throw;
+            }
         }
         catch (UnauthorizedAccessException)
         {

@@ -1,13 +1,11 @@
 import { apiClient } from '@/services/api/client'
 import type { FeedPage } from '@/features/feed/types'
 import type { CreatePostInput, Post, PostMedia, UpdatePostInput } from '../types'
+import { buildCreatePostFormData } from '../createPostFormData'
 
 export const postService = {
   create: (input: CreatePostInput) => {
-    const data = new FormData()
-    data.append('Content', input.content)
-    data.append('Visibility', input.visibility)
-    input.images.forEach(image => data.append('Images', image))
+    const data = buildCreatePostFormData(input.content, input.visibility, input.images)
     return apiClient.post<Post>('/api/posts', data).then(response => response.data)
   },
   update: (id: string, input: UpdatePostInput) =>
