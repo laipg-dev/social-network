@@ -38,10 +38,10 @@ public class RoomPermissionService : IRoomPermissionService
     {
         await EnsureRoomAsync(communityId, roomId, cancellationToken);
 
-        await _authorization.RequireCommunityPermissionAsync(
-            communityId,
+        await _authorization.RequireRoomPermissionAsync(
+            roomId,
             currentUserId,
-            CommunityPermissions.RoomManage,
+            CommunityPermissions.RoomEdit,
             cancellationToken);
 
         var overrides = await _roomPermissionRepository.GetByRoomAsync(
@@ -73,10 +73,10 @@ public class RoomPermissionService : IRoomPermissionService
     {
         await EnsureRoomAsync(communityId, roomId, cancellationToken);
 
-        await _authorization.RequireCommunityPermissionAsync(
-            communityId,
+        await _authorization.RequireRoomPermissionAsync(
+            roomId,
             currentUserId,
-            CommunityPermissions.RoomManage,
+            CommunityPermissions.RoomEdit,
             cancellationToken);
 
         var communityAccess = await _authorization.GetAccessAsync(
@@ -92,9 +92,6 @@ public class RoomPermissionService : IRoomPermissionService
             ?? throw new NotFoundException("Role", roleId);
 
         EnsureNotOwnerRole(role.Name);
-        RolePositionRules.EnsureCanManagePosition(
-            communityAccess,
-            role.Position);
 
         var items = request.Overrides;
 
@@ -201,15 +198,10 @@ public class RoomPermissionService : IRoomPermissionService
     {
         await EnsureRoomAsync(communityId, roomId, cancellationToken);
 
-        await _authorization.RequireCommunityPermissionAsync(
-            communityId,
+        await _authorization.RequireRoomPermissionAsync(
+            roomId,
             currentUserId,
-            CommunityPermissions.RoomManage,
-            cancellationToken);
-
-        var communityAccess = await _authorization.GetAccessAsync(
-            communityId,
-            currentUserId,
+            CommunityPermissions.RoomEdit,
             cancellationToken);
 
         var role = await _roleRepository.GetAsync(
@@ -220,9 +212,6 @@ public class RoomPermissionService : IRoomPermissionService
             ?? throw new NotFoundException("Role", roleId);
 
         EnsureNotOwnerRole(role.Name);
-        RolePositionRules.EnsureCanManagePosition(
-            communityAccess,
-            role.Position);
 
         var normalized = code?.Trim().ToUpperInvariant()
             ?? string.Empty;

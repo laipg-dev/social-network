@@ -8,6 +8,7 @@ public class CommunityRole
 
     public string Name { get; set; } = string.Empty;
 
+    // Kept only for the existing non-null database column; it has no business meaning.
     public int Position { get; set; }
 
     public bool IsDefault { get; set; }

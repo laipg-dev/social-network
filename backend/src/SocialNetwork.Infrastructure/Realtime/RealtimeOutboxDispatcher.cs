@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -61,9 +62,14 @@ public sealed class RealtimeOutboxDispatcher(IServiceScopeFactory scopeFactory, 
             db, events.Values.ToArray(), snapshots, cancellationToken);
         foreach (var row in rows)
         {
+            var dispatchTimer = Stopwatch.StartNew();
+            double? signalRDurationMs = null;
+            var outcome = "failed_or_cancelled";
+            RealtimeEvent? evt = null;
+            var recipientCount = 0;
             try
             {
-                var evt = events.TryGetValue(row.Id, out var parsedEvent)
+                evt = events.TryGetValue(row.Id, out var parsedEvent)
                     ? parsedEvent
                     : JsonSerializer.Deserialize<RealtimeEvent>(row.PayloadJson, JsonOptions)!;
                 var recipients = snapshots.TryGetValue(row.Id, out var parsedRecipients)
@@ -92,6 +98,7 @@ public sealed class RealtimeOutboxDispatcher(IServiceScopeFactory scopeFactory, 
                     row.DispatchedAtUtc = DateTime.UtcNow;
                     row.ProcessingUntilUtc = null;
                     row.LastError = null;
+                    outcome = "filtered";
                     continue;
                 }
                 if (recipients.Length == 0)
@@ -99,12 +106,18 @@ public sealed class RealtimeOutboxDispatcher(IServiceScopeFactory scopeFactory, 
                     row.DispatchedAtUtc = DateTime.UtcNow;
                     row.ProcessingUntilUtc = null;
                     row.LastError = null;
+                    outcome = "no_recipients";
                     continue;
                 }
+                recipientCount = recipients.Length;
+                var signalRTimer = Stopwatch.StartNew();
                 await coordinator.DeliverAsync(new RealtimeDelivery(evt, recipients, true), cancellationToken);
+                signalRTimer.Stop();
+                signalRDurationMs = signalRTimer.Elapsed.TotalMilliseconds;
                 row.DispatchedAtUtc = DateTime.UtcNow;
                 row.LastError = null;
                 row.ProcessingUntilUtc = null;
+                outcome = "delivered";
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -113,6 +126,23 @@ public sealed class RealtimeOutboxDispatcher(IServiceScopeFactory scopeFactory, 
                 row.NextAttemptAtUtc = DateTime.UtcNow.AddSeconds(Math.Min(300, Math.Pow(2, Math.Min(row.Attempts, 8))));
                 row.ProcessingUntilUtc = null;
                 logger.LogWarning(ex, "Realtime Outbox event {EventId} dispatch failed on attempt {Attempt}", row.Id, row.Attempts);
+            }
+            finally
+            {
+                dispatchTimer.Stop();
+                if (evt is not null
+                    && evt.ScopeType == "ROOM"
+                    && evt.EventType is "MessageCreated" or "ReactionUpdated"
+                    && Guid.TryParse(evt.ScopeId, out var roomId))
+                {
+                    var messageId = Guid.TryParse(PayloadGuid(evt, evt.EventType == "ReactionUpdated" ? "messageId" : "id"), out var parsedMessageId)
+                        ? parsedMessageId
+                        : (Guid?)null;
+                    logger.LogInformation(
+                        "Room realtime dispatch timing: {Operation} {DispatchDurationMs} ms, SignalR {SignalRDurationMs} ms, outcome {Outcome}, recipients {RecipientCount} (room {RoomId}, message {MessageId})",
+                        evt.EventType == "MessageCreated" ? "Message.Create" : "Message.Reaction",
+                        dispatchTimer.Elapsed.TotalMilliseconds, signalRDurationMs, outcome, recipientCount, roomId, messageId);
+                }
             }
         }
         if (rows.Count > 0) await db.SaveChangesAsync(cancellationToken);

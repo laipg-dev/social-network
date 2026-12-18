@@ -28,8 +28,12 @@ public static class CommunityPermissions
     // =========================
 
     public const string RoomCreate = "ROOM_CREATE";
+    // Persisted on older roles; accepted only for read-time compatibility.
+    public const string RoomEdit = "ROOM_EDIT";
     public const string RoomManage = "ROOM_MANAGE";
+    // Persisted on older roles; accepted only for read-time compatibility.
     public const string RoomDelete = "ROOM_DELETE";
+    // Persisted on older roles; accepted only for read-time compatibility.
     public const string RoomAccessManage = "ROOM_ACCESS_MANAGE";
 
     // =========================
@@ -51,31 +55,28 @@ public static class CommunityPermissions
     // ALL PERMISSIONS
     // =========================
 
-    public static readonly IReadOnlyList<string> All =
+    public static readonly IReadOnlyList<string> AssignableToCommunityRoles =
     [
         CommunityEdit,
-        CommunityDelete,
-
         CommunityMemberView,
         CommunityMemberManage,
-
         CommunityRoleView,
         CommunityRoleManage,
-
         RoomCreate,
         RoomManage,
-        RoomDelete,
-        RoomAccessManage,
-
+        RoomMemberView,
+        RoomMemberManage,
+        MessagePin,
         MessageSend,
         MessageDeleteOwn,
         MessageDeleteAny,
-        MessagePin,
-
-        RoomMemberView,
-        RoomMemberManage,
-
         CallMuteMember,
         CallRemoveMember
+    ];
+
+    public static readonly IReadOnlyList<string> All =
+    [
+        .. AssignableToCommunityRoles,
+        CommunityDelete
     ];
 }

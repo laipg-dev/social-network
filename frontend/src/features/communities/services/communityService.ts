@@ -1,5 +1,5 @@
 import { apiClient } from '@/services/api/client'
-import type { Community, CommunityBan, CommunityBanPage, CommunityForm, CommunityMember, CommunityMemberPage, CommunityPage, CommunityPermission, CommunityRole, CommunityRoleInput, CommunityRolePositionItem } from '../types'
+import type { Community, CommunityBan, CommunityBanPage, CommunityForm, CommunityMember, CommunityMemberPage, CommunityPage, CommunityPermission, CommunityRole, CommunityRoleInput } from '../types'
 
 export const COMMUNITY_PAGE_SIZE = 10
 
@@ -23,7 +23,6 @@ export const communityService = {
   updateRole: (id: string, roleId: string, body: CommunityRoleInput) => apiClient.put<CommunityRole>(`/api/communities/${encodeURIComponent(id)}/roles/${encodeURIComponent(roleId)}`, body).then(r => r.data),
   deleteRole: (id: string, roleId: string, reassignToRoleId?: string) => apiClient.delete<void>(`/api/communities/${encodeURIComponent(id)}/roles/${encodeURIComponent(roleId)}`, { params: reassignToRoleId ? { reassignToRoleId } : undefined }),
   setDefaultRole: (id: string, roleId: string) => apiClient.put<CommunityRole>(`/api/communities/${encodeURIComponent(id)}/roles/${encodeURIComponent(roleId)}/default`).then(r => r.data),
-  reorderRoles: (id: string, items: CommunityRolePositionItem[]) => apiClient.put<CommunityRole[]>(`/api/communities/${encodeURIComponent(id)}/roles/order`, { items }).then(r => r.data),
   updateRolePermissions: (id: string, roleId: string, codes: string[]) => apiClient.put<CommunityRole>(`/api/communities/${encodeURIComponent(id)}/roles/${encodeURIComponent(roleId)}/permissions`, { codes }).then(r => r.data),
   assignRoles: (id: string, userId: string, roleIds: string[]) => apiClient.put<CommunityMember>(`/api/communities/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}/roles`, { roleIds }).then(r => r.data),
   ban: (id: string, userId: string) => apiClient.post<CommunityBan>(`/api/communities/${encodeURIComponent(id)}/bans/${encodeURIComponent(userId)}`, { reason: null, expiresAt: null }).then(r => r.data),

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using SocialNetwork.Api.Realtime;
 using SocialNetwork.Application.Common.Interfaces;
 using SocialNetwork.Application.Content.Communities.Interfaces;
+using SocialNetwork.Api.Services.Calls;
 using SocialNetwork.Domain.Communities.Enums;
 
 namespace SocialNetwork.Api.Controllers;
@@ -11,7 +12,8 @@ namespace SocialNetwork.Api.Controllers;
 public sealed class CommunityVoiceRoomsController(
     IRoomService rooms,
     ICurrentUser user,
-    IVoiceSessionTokenService voiceSessions) : ControllerBase
+    IVoiceSessionTokenService voiceSessions,
+    ICommunityVoiceModerationService moderation) : ControllerBase
 {
     [HttpPost("token")]
     public async Task<IActionResult> GetToken(Guid communityId, Guid roomId, CancellationToken ct)
@@ -29,5 +31,37 @@ public sealed class CommunityVoiceRoomsController(
         if (access.Access is not null) return Ok(access.Access);
         if (access.FailureCode == "VOICE_SESSION_RESOURCE_UNAVAILABLE") return NotFound();
         return Conflict(new { code = access.FailureCode ?? "VOICE_MICROPHONE_MUTE_UNVERIFIED" });
+    }
+
+    [HttpPost("members/{targetUserId:guid}/mute")]
+    public async Task<IActionResult> MuteMember(
+        Guid communityId,
+        Guid roomId,
+        Guid targetUserId,
+        CancellationToken ct)
+    {
+        await moderation.MuteMemberAsync(
+            communityId,
+            roomId,
+            user.UserId,
+            targetUserId,
+            ct);
+        return NoContent();
+    }
+
+    [HttpPost("members/{targetUserId:guid}/kick")]
+    public async Task<IActionResult> KickMember(
+        Guid communityId,
+        Guid roomId,
+        Guid targetUserId,
+        CancellationToken ct)
+    {
+        await moderation.RemoveMemberAsync(
+            communityId,
+            roomId,
+            user.UserId,
+            targetUserId,
+            ct);
+        return NoContent();
     }
 }

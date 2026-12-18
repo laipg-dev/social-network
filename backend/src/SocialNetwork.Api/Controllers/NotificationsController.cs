@@ -84,8 +84,6 @@ public sealed class NotificationsController(AppDbContext db, ICurrentUser curren
                     && !db.CommunityBans.Any(b => b.CommunityId == m.Room.CommunityId && b.UserId == m.SenderId && b.RevokedAt == null && (b.ExpiresAt == null || b.ExpiresAt > now))
                     && !db.CommunityBans.Any(b => b.CommunityId == m.Room.CommunityId && b.UserId == userId && b.RevokedAt == null && (b.ExpiresAt == null || b.ExpiresAt > now))
                     && (m.Room.Community.OwnerId == userId || db.CommunityMembers.Any(cm => cm.CommunityId == m.Room.CommunityId && cm.UserId == userId && cm.Status == "ACTIVE"))
-                    && (m.Room.IsPublic || m.Room.Community.OwnerId == userId || db.RoomMembers.Any(rm => rm.RoomId == m.RoomId && rm.UserId == userId)
-                        || db.CommunityMemberRoles.Any(cmr => cmr.CommunityId == m.Room.CommunityId && cmr.UserId == userId
-                            && cmr.Role.Permissions.Any(rp => rp.Permission.Code == CommunityPermissions.RoomManage || rp.Permission.Code == CommunityPermissions.RoomMemberManage)))))));
+                    && (m.Room.IsPublic || m.Room.Community.OwnerId == userId || db.RoomMembers.Any(rm => rm.RoomId == m.RoomId && rm.UserId == userId))))));
     }
 }

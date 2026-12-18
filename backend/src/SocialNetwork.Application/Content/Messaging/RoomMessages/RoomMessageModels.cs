@@ -5,7 +5,8 @@ public sealed record UpdateRoomMessageRequest(string? Content);
 public sealed record SetRoomReactionRequest(string Type);
 public sealed record RoomMessageImage(Stream Content, string FileName);
 public sealed record RoomMessageItem(Guid Id, Guid RoomId, Guid SenderId, string? Content, Guid? ReplyToMessageId,
-    DateTime CreatedAt, DateTime? UpdatedAt, IReadOnlyDictionary<string, int> Reactions, IReadOnlyList<Guid> AttachmentIds);
+    DateTime CreatedAt, DateTime? UpdatedAt, IReadOnlyDictionary<string, int> Reactions, IReadOnlyList<Guid> AttachmentIds,
+    string? MyReaction = null, string? ReplyToContent = null);
 public sealed record RoomMessagePage(IReadOnlyList<RoomMessageItem> Items, string? NextCursor);
 public sealed record RoomMessageSearchPage(IReadOnlyList<RoomMessageItem> Items, string? NextCursor);
 

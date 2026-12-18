@@ -7,6 +7,8 @@ export const roomService = {
   list: (communityId: string) => apiClient.get<Room[]>(`/api/communities/${encodeURIComponent(communityId)}/rooms`).then(r => r.data),
   get: (communityId: string, roomId: string) => apiClient.get<Room>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}`).then(r => r.data),
   voiceToken: (communityId: string, roomId: string) => apiClient.post<VoiceCallAccess>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}/voice/token`, undefined, voiceDeviceConfig()).then(r => r.data),
+  voiceMuteMember: (communityId: string, roomId: string, userId: string) => apiClient.post<void>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}/voice/members/${encodeURIComponent(userId)}/mute`),
+  voiceKickMember: (communityId: string, roomId: string, userId: string) => apiClient.post<void>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}/voice/members/${encodeURIComponent(userId)}/kick`),
   create: (communityId: string, body: { name: string; description: string | null; type: string; isPublic: boolean }) => apiClient.post<Room>(`/api/communities/${encodeURIComponent(communityId)}/rooms`, body).then(r => r.data),
   update: (communityId: string, roomId: string, body: { name: string; description: string | null; type: string; isPublic: boolean; position: number }) => apiClient.put<Room>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}`, body).then(r => r.data),
   updateStatus: (communityId: string, roomId: string, status: string) => apiClient.patch<Room>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}/status`, { status }).then(r => r.data),
@@ -18,6 +20,7 @@ export const roomService = {
   addMember: (communityId: string, roomId: string, userId: string) => apiClient.post<RoomMember>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}/members`, { userId }).then(r => r.data),
   removeMember: (communityId: string, roomId: string, userId: string) => apiClient.delete<void>(`/api/communities/${encodeURIComponent(communityId)}/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`),
   history: (roomId: string, before?: string) => apiClient.get<RoomMessagePage>(base(roomId), { params: { before, limit: 50 } }).then(r => r.data),
+  getMessage: (roomId: string, messageId: string) => apiClient.get<RoomMessage>(`${base(roomId)}/${encodeURIComponent(messageId)}`).then(r => r.data),
   send: (roomId: string, content: string, replyToMessageId?: string) => apiClient.post<RoomMessage>(base(roomId), { content, replyToMessageId }).then(r => r.data),
   edit: (roomId: string, messageId: string, content: string) => apiClient.put<RoomMessage>(`${base(roomId)}/${encodeURIComponent(messageId)}`, { content }).then(r => r.data),
   delete: (roomId: string, messageId: string) => apiClient.delete<void>(`${base(roomId)}/${encodeURIComponent(messageId)}`),
@@ -28,5 +31,5 @@ export const roomService = {
   pins: (roomId: string) => apiClient.get<RoomMessage[]>(`${base(roomId)}/pins`).then(r => r.data),
   search: (roomId: string, query: string) => apiClient.get<RoomMessagePage>(`${base(roomId)}/search`, { params: { q: query, limit: 50 } }).then(r => r.data),
   markRead: (roomId: string, messageId: string) => apiClient.put<void>(`${base(roomId)}/read-state/${encodeURIComponent(messageId)}`),
-  unreadCount: (roomId: string) => apiClient.get<{ count: number }>(`${base(roomId)}/unread-count`).then(r => r.data.count),
+  unreadCount: (roomId: string, signal?: AbortSignal) => apiClient.get<{ count: number }>(`${base(roomId)}/unread-count`, { signal }).then(r => r.data.count),
 }

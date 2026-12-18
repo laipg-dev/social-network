@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Http;
 using SocialNetwork.Api.Controllers;
 using SocialNetwork.Api.Realtime;
+using SocialNetwork.Api.Services.Calls;
 using SocialNetwork.Application.Common.Interfaces;
 using SocialNetwork.Application.Content.Communities.Interfaces;
 using SocialNetwork.Application.Content.Communities.Requests;
@@ -22,7 +23,8 @@ public sealed class CommunityVoiceRoomsControllerTests
         var controller = new CommunityVoiceRoomsController(
             new StubRoomService(new RoomResponse { Id = roomId, CommunityId = communityId, Type = "VOICE", Status = "ACTIVE" }),
             new StubCurrentUser(userId),
-            coordinator);
+            coordinator,
+            new StubModerationService());
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
         controller.HttpContext.Request.Headers["X-Voice-Device-Id"] = "test-device";
 
@@ -42,7 +44,8 @@ public sealed class CommunityVoiceRoomsControllerTests
         var controller = new CommunityVoiceRoomsController(
             new StubRoomService(new RoomResponse { Id = roomId, CommunityId = communityId, Type = "TEXT", Status = "ACTIVE" }),
             new StubCurrentUser(Guid.NewGuid()),
-            coordinator);
+            coordinator,
+            new StubModerationService());
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
         controller.HttpContext.Request.Headers["X-Voice-Device-Id"] = "test-device";
 
@@ -60,7 +63,9 @@ public sealed class CommunityVoiceRoomsControllerTests
         var coordinator = new RecordingCoordinator { FailureCode = "VOICE_SESSION_RESOURCE_UNAVAILABLE" };
         var controller = new CommunityVoiceRoomsController(
             new StubRoomService(new RoomResponse { Id = roomId, CommunityId = communityId, Type = "VOICE", Status = "ACTIVE" }),
-            new StubCurrentUser(Guid.NewGuid()), coordinator);
+            new StubCurrentUser(Guid.NewGuid()),
+            coordinator,
+            new StubModerationService());
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
         controller.HttpContext.Request.Headers["X-Voice-Device-Id"] = "test-device";
 
@@ -79,6 +84,12 @@ public sealed class CommunityVoiceRoomsControllerTests
             RoomName = room; UserId = userId;
             return Task.FromResult(FailureCode is null ? VoiceSessionTokenResult.Success(new { room }) : VoiceSessionTokenResult.Failure(FailureCode));
         }
+    }
+
+    private sealed class StubModerationService : ICommunityVoiceModerationService
+    {
+        public Task MuteMemberAsync(Guid communityId, Guid roomId, Guid moderatorUserId, Guid targetUserId, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task RemoveMemberAsync(Guid communityId, Guid roomId, Guid moderatorUserId, Guid targetUserId, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class StubCurrentUser(Guid userId) : ICurrentUser

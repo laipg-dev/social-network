@@ -32,11 +32,10 @@ public interface ICommunityRoleRepository
         CommunityRole role,
         CancellationToken cancellationToken = default);
 
-    Task UpdateRangeAsync(
-        IReadOnlyList<CommunityRole> roles,
-        CancellationToken cancellationToken = default);
-
-    Task SaveChangesAsync(
+    Task UpdateWithPermissionsAsync(
+        CommunityRole role,
+        IReadOnlyCollection<Guid> permissionIds,
+        Guid actorUserId,
         CancellationToken cancellationToken = default);
 
     Task DeleteAsync(

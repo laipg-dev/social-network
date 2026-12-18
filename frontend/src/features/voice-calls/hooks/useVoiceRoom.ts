@@ -5,6 +5,11 @@ import type { VoiceCallAccess } from '../types'
 import { isPrivateCallMicrophoneLocked, registerVoiceRoomMicrophone, releasePrivateCallMicrophoneLock, releaseVoiceSession, voiceConflictMessage, voiceSessionApi } from '../services/voiceSessionCoordinator'
 
 export type VoiceRoomStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error'
+export type VoiceRoomParticipant = {
+  identity: string
+  userId: string | null
+  muted: boolean
+}
 function trackVoiceRequest<T>(pending: Set<Promise<unknown>>, request: Promise<T>) {
   const settled = { callback: () => {} }
   const tracked = request.finally(() => settled.callback())
@@ -16,18 +21,16 @@ function trackVoiceRequest<T>(pending: Set<Promise<unknown>>, request: Promise<T
 export function useVoiceRoom(access: VoiceCallAccess | null, privateCall = false) {
   const [status, setStatus] = useState<VoiceRoomStatus>('disconnected')
   const [muted, setMuted] = useState(false)
-  const [participants, setParticipants] = useState<string[]>([])
+  const [participants, setParticipants] = useState<VoiceRoomParticipant[]>([])
   const [error, setError] = useState<string | null>(null)
   const roomRef = useRef<Room | null>(null)
   const pendingRequestsRef = useRef(new Map<Room, Set<Promise<unknown>>>())
   const roomMuteBeforeCall = useRef<boolean | null>(null)
   const versionRef = useRef(access?.version ?? 0)
   const reportedMicRef = useRef<boolean | null>(null)
-  const reportInFlightRef = useRef(false)
-  const reportMicRef = useRef<(() => Promise<void>) | null>(null)
+  const syncMicrophoneRef = useRef<((enabled: boolean, preserveDesired: boolean) => Promise<void>) | null>(null)
+  const desiredMicrophoneRef = useRef(false)
   const preserveDesiredRef = useRef(true)
-  const sessionIdRef = useRef(access?.sessionId)
-  sessionIdRef.current = access?.sessionId
 
   useEffect(() => {
     if (!access) return
@@ -40,40 +43,95 @@ export function useVoiceRoom(access: VoiceCallAccess | null, privateCall = false
     const pendingRequests = new Set<Promise<unknown>>()
     pendingRequestsByRoom.set(room, pendingRequests)
     const trackRequest = <T,>(request: Promise<T>) => trackVoiceRequest(pendingRequests, request)
+    const applyVersion = (version: number) => { versionRef.current = Math.max(versionRef.current, version) }
     roomRef.current = room
-    const updateParticipants = () => { if (active) setParticipants(Array.from(room.remoteParticipants.values(), participant => participant.identity)) }
-    const syncMute = () => { if (active) setMuted(!room.localParticipant.isMicrophoneEnabled) }
+    desiredMicrophoneRef.current = false
+    setMuted(true)
+    let microphoneSync: Promise<void> | null = null
+    const updateParticipants = () => {
+      if (!active) return
+      setParticipants(Array.from(room.remoteParticipants.values(), participant => {
+        const identityMatch = participant.identity.match(/([0-9a-f]{32})$/i)
+        const userId = identityMatch?.[1]
+          ? `${identityMatch[1].slice(0, 8)}-${identityMatch[1].slice(8, 12)}-${identityMatch[1].slice(12, 16)}-${identityMatch[1].slice(16, 20)}-${identityMatch[1].slice(20)}`
+          : null
+        return {
+          identity: participant.identity,
+          userId,
+          muted: !participant.isMicrophoneEnabled,
+        }
+      }))
+    }
+    const syncMute = () => {
+      const enabled = room.localParticipant.isMicrophoneEnabled
+      if (active && (!microphoneSync || desiredMicrophoneRef.current === enabled)) setMuted(!enabled)
+    }
     const syncAfterConflict = async (cause: unknown) => {
       const message = voiceConflictMessage(cause)
-      if (!message) return null
+      desiredMicrophoneRef.current = false
+      preserveDesiredRef.current = true
       await room.localParticipant.setMicrophoneEnabled(false).catch(() => undefined)
       syncMute()
       reportedMicRef.current = null
       if (access.sessionId) {
         try {
-          const state = await trackRequest(voiceSessionApi.reconcile(access.sessionId).then(value => { versionRef.current = value.version; return value }))
+          const state = await trackRequest(voiceSessionApi.reconcile(access.sessionId).then(value => { applyVersion(value.version); return value }))
           if (!state.microphoneEffective) reportedMicRef.current = false
         } catch { /* Keep the local microphone off if the server cannot reconcile this conflict. */ }
       }
       return message
     }
+    const scheduleMicrophoneSync = (enabled: boolean, preserveDesired: boolean) => {
+      desiredMicrophoneRef.current = enabled
+      preserveDesiredRef.current = preserveDesired
+      if (microphoneSync) return microphoneSync
+      microphoneSync = (async () => {
+        try {
+          while (active) {
+            const target = desiredMicrophoneRef.current
+            if (target) {
+              await trackRequest(voiceSessionApi.microphone(access.sessionId, versionRef.current, true, false, true)
+                .then(value => { applyVersion(value.version); return value }))
+              if (!active || !desiredMicrophoneRef.current) continue
+              if (!privateCall && isPrivateCallMicrophoneLocked()) {
+                desiredMicrophoneRef.current = false
+                preserveDesiredRef.current = true
+                continue
+              }
+              await room.localParticipant.setMicrophoneEnabled(true)
+            } else {
+              await room.localParticipant.setMicrophoneEnabled(false)
+            }
+            syncMute()
+            if (!active || desiredMicrophoneRef.current !== target) continue
+            if (room.localParticipant.isMicrophoneEnabled !== target)
+              throw new Error('The microphone could not reach the requested state.')
+            await trackRequest(voiceSessionApi.microphone(access.sessionId, versionRef.current, target, preserveDesiredRef.current)
+              .then(value => { applyVersion(value.version); return value }))
+            reportedMicRef.current = target
+            if (desiredMicrophoneRef.current === target) break
+          }
+        } catch (cause) {
+          if (!active) return
+          desiredMicrophoneRef.current = false
+          preserveDesiredRef.current = true
+          const conflict = await syncAfterConflict(cause)
+          setMuted(true)
+          setError(conflict ?? (cause instanceof Error ? cause.message : 'Microphone state could not be confirmed by the server.'))
+        }
+      })().finally(() => {
+        microphoneSync = null
+        preserveDesiredRef.current = true
+      })
+      return microphoneSync
+    }
+    syncMicrophoneRef.current = scheduleMicrophoneSync
     const reportMic = async () => {
-      if (!active || !access?.sessionId || reportInFlightRef.current) return
+      if (!active || !access?.sessionId || microphoneSync) return
       const enabled = room.localParticipant.isMicrophoneEnabled
       if (reportedMicRef.current === enabled) return
-      reportInFlightRef.current = true
-      try {
-        await trackRequest(voiceSessionApi.microphone(access.sessionId, versionRef.current, enabled, preserveDesiredRef.current)
-          .then(value => { versionRef.current = value.version; return value }))
-        reportedMicRef.current = enabled
-      } catch (cause) {
-        reportedMicRef.current = null
-        const conflict = await syncAfterConflict(cause)
-        if (!conflict && enabled) await room.localParticipant.setMicrophoneEnabled(false).catch(() => undefined)
-        setError(conflict ?? (cause instanceof Error ? cause.message : 'Microphone state could not be confirmed by the server.'))
-      } finally { reportInFlightRef.current = false }
+      await scheduleMicrophoneSync(enabled, preserveDesiredRef.current)
     }
-    reportMicRef.current = reportMic
     const onTrack = (track: Track) => {
       if (track.kind !== 'audio' || !active) return
       const element = track.attach()
@@ -86,8 +144,8 @@ export function useVoiceRoom(access: VoiceCallAccess | null, privateCall = false
     room.on(RoomEvent.ParticipantDisconnected, updateParticipants)
     room.on(RoomEvent.TrackSubscribed, onTrack)
     room.on(RoomEvent.TrackUnsubscribed, onUntrack)
-    room.on(RoomEvent.TrackMuted, () => { syncMute(); void reportMic() })
-    room.on(RoomEvent.TrackUnmuted, () => { syncMute(); void reportMic() })
+    room.on(RoomEvent.TrackMuted, () => { syncMute(); updateParticipants(); void reportMic() })
+    room.on(RoomEvent.TrackUnmuted, () => { syncMute(); updateParticipants(); void reportMic() })
     room.on(RoomEvent.LocalTrackPublished, () => { syncMute(); void reportMic() })
     room.on(RoomEvent.LocalTrackUnpublished, () => { syncMute(); void reportMic() })
     room.on(RoomEvent.Reconnecting, () => active && setStatus('reconnecting'))
@@ -95,11 +153,10 @@ export function useVoiceRoom(access: VoiceCallAccess | null, privateCall = false
       if (heartbeatTimer || !access.sessionId) return
       heartbeatTimer = window.setInterval(() => {
         void trackRequest(voiceSessionApi.heartbeat(access.sessionId).then(async state => {
-          versionRef.current = state.version
+          applyVersion(state.version)
           if (!active) return
           if (!privateCall && state.restoreAllowed && !room.localParticipant.isMicrophoneEnabled && !isPrivateCallMicrophoneLocked()) {
-            await room.localParticipant.setMicrophoneEnabled(true)
-            await reportMic()
+          await scheduleMicrophoneSync(true, true)
           }
         }).catch(async () => {
           if (!active) return
@@ -112,7 +169,17 @@ export function useVoiceRoom(access: VoiceCallAccess | null, privateCall = false
       if (!active) return
       setStatus('connected')
       startHeartbeat()
-      if (access?.sessionId) void trackRequest(voiceSessionApi.reconcile(access.sessionId).then(state => { versionRef.current = state.version; reportedMicRef.current = state.microphoneEffective }).catch(async cause => { const conflict = await syncAfterConflict(cause); if (!conflict && active) { await room.localParticipant.setMicrophoneEnabled(false).catch(() => undefined); setError('Voice session expired. Leave and rejoin to continue.') } else if (active) setError(conflict) }))
+      if (access?.sessionId) void (async () => {
+        try {
+          if (microphoneSync) await microphoneSync
+          const state = await trackRequest(voiceSessionApi.reconcile(access.sessionId).then(value => { applyVersion(value.version); return value }))
+          if (!microphoneSync) reportedMicRef.current = state.microphoneEffective
+        } catch (cause) {
+          const conflict = await syncAfterConflict(cause)
+          if (!conflict && active) setError('Voice session expired. Leave and rejoin to continue.')
+          else if (active) setError(conflict)
+        }
+      })()
     })
     room.on(RoomEvent.Disconnected, () => active && setStatus('disconnected'))
     setStatus('connecting'); setError(null)
@@ -126,18 +193,16 @@ export function useVoiceRoom(access: VoiceCallAccess | null, privateCall = false
           muteForPrivateCall: async () => {
             if (!room.localParticipant.isMicrophoneEnabled && roomMuteBeforeCall.current === null) roomMuteBeforeCall.current = false
             else if (roomMuteBeforeCall.current === null) roomMuteBeforeCall.current = true
-            await room.localParticipant.setMicrophoneEnabled(false)
-            syncMute()
+            await scheduleMicrophoneSync(false, true)
           },
           restoreAfterPrivateCall: async () => {
             const shouldRestore = roomMuteBeforeCall.current
             roomMuteBeforeCall.current = null
             if (shouldRestore && !isPrivateCallMicrophoneLocked() && access.sessionId) {
               try {
-                const state = await trackRequest(voiceSessionApi.reconcile(access.sessionId).then(value => { versionRef.current = value.version; return value }))
+                const state = await trackRequest(voiceSessionApi.reconcile(access.sessionId).then(value => { applyVersion(value.version); return value }))
                 if (active && state.restoreAllowed) {
-                  await room.localParticipant.setMicrophoneEnabled(true)
-                  await reportMic()
+                  await scheduleMicrophoneSync(true, true)
                 }
               } catch { /* Keep the microphone muted when coordinator safety cannot be confirmed. */ }
             }
@@ -146,15 +211,8 @@ export function useVoiceRoom(access: VoiceCallAccess | null, privateCall = false
         })
         // Preserve the existing join policy, reserving server ownership before publishing.
         const shouldEnable = privateCall || !isPrivateCallMicrophoneLocked()
-        if (shouldEnable) {
-          await trackRequest(voiceSessionApi.microphone(access.sessionId, versionRef.current, true, true, true)
-            .then(value => { versionRef.current = value.version; return value }))
-        }
         if (!active) { await room.disconnect(); return }
-        await room.localParticipant.setMicrophoneEnabled(shouldEnable)
-        if (active) setMuted(!room.localParticipant.isMicrophoneEnabled)
-        reportedMicRef.current = null
-        await reportMic()
+        await scheduleMicrophoneSync(shouldEnable, true)
         startHeartbeat()
       } catch (cause) {
         if (!active) return
@@ -166,7 +224,7 @@ export function useVoiceRoom(access: VoiceCallAccess | null, privateCall = false
     })()
     return () => {
       active = false
-      reportMicRef.current = null
+      syncMicrophoneRef.current = null
       unregisterMicrophone()
       if (heartbeatTimer) window.clearInterval(heartbeatTimer)
       room.removeAllListeners()
@@ -193,32 +251,15 @@ export function useVoiceRoom(access: VoiceCallAccess | null, privateCall = false
   const toggleMute = useCallback(async () => {
     const room = roomRef.current
     if (!room || status !== 'connected') return
-    const pendingRequests = pendingRequestsRef.current.get(room) ?? new Set<Promise<unknown>>()
-      try {
-        if (!privateCall && isPrivateCallMicrophoneLocked()) { await room.localParticipant.setMicrophoneEnabled(false); setMuted(true); return }
-        preserveDesiredRef.current = false
-        if (muted) {
-          await trackVoiceRequest(pendingRequests, voiceSessionApi.microphone(sessionIdRef.current!, versionRef.current, true, false, true)
-            .then(value => { versionRef.current = value.version; return value }))
-        }
-        if (roomRef.current !== room) return
-        await room.localParticipant.setMicrophoneEnabled(muted)
-        setMuted(!room.localParticipant.isMicrophoneEnabled)
-        await reportMicRef.current?.()
-      }
-    catch (cause) {
-      const conflict = voiceConflictMessage(cause)
-      if (room.localParticipant.isMicrophoneEnabled) await room.localParticipant.setMicrophoneEnabled(false).catch(() => undefined)
-      if (conflict && sessionIdRef.current) {
-        try {
-          const state = await trackVoiceRequest(pendingRequests, voiceSessionApi.reconcile(sessionIdRef.current)
-            .then(value => { versionRef.current = value.version; return value }))
-          reportedMicRef.current = state.microphoneEffective ? null : false
-        } catch { /* Keep the local microphone off if reconciliation is unavailable. */ }
-      }
-      setError(conflict ?? (cause instanceof Error ? cause.message : 'Could not change microphone state.'))
+    const enabled = !desiredMicrophoneRef.current
+    if (!privateCall && isPrivateCallMicrophoneLocked() && enabled) {
+      setMuted(true)
+      await syncMicrophoneRef.current?.(false, true)
+      return
     }
-    finally { preserveDesiredRef.current = true }
-  }, [muted, privateCall, status])
+    setMuted(!enabled)
+    setError(null)
+    await syncMicrophoneRef.current?.(enabled, false)
+  }, [privateCall, status])
   return { status, muted, participants, error, toggleMute }
 }

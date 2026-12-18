@@ -1,4 +1,5 @@
 using SocialNetwork.Application.Common.Exceptions;
+using SocialNetwork.Application.Content.Communities;
 using SocialNetwork.Application.Content.Communities.Interfaces;
 using SocialNetwork.Application.Content.Communities.Requests;
 using SocialNetwork.Application.Content.Communities.Responses;
@@ -33,6 +34,15 @@ public class RoomMemberService : IRoomMemberService
             roomId,
             cancellationToken);
 
+        var roomAccess = await _authorization.GetRoomAccessAsync(
+            roomId,
+            currentUserId,
+            cancellationToken);
+        if (!roomAccess.CanView)
+        {
+            throw new NotFoundException("Room", roomId);
+        }
+
         await _authorization.RequireCommunityPermissionAsync(
             communityId,
             currentUserId,
@@ -66,10 +76,9 @@ public class RoomMemberService : IRoomMemberService
             roomId,
             cancellationToken);
 
-        await _authorization.RequireCommunityPermissionAsync(
+        await RequireAccessManagementPermissionAsync(
             communityId,
             currentUserId,
-            Domain.Communities.Enums.CommunityPermissions.RoomMemberManage,
             cancellationToken);
 
         if (room.IsPublic)
@@ -133,10 +142,9 @@ public class RoomMemberService : IRoomMemberService
             roomId,
             cancellationToken);
 
-        await _authorization.RequireCommunityPermissionAsync(
+        await RequireAccessManagementPermissionAsync(
             communityId,
             currentUserId,
-            Domain.Communities.Enums.CommunityPermissions.RoomMemberManage,
             cancellationToken);
 
         if (room.IsPublic)
@@ -171,6 +179,26 @@ public class RoomMemberService : IRoomMemberService
             ?? throw new NotFoundException(
                 "Room",
                 roomId);
+    }
+
+    private async Task RequireAccessManagementPermissionAsync(
+        Guid communityId,
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var access = await _authorization.GetAccessAsync(
+            communityId,
+            userId,
+            cancellationToken);
+
+        if (!access.IsMember
+            || (!access.IsOwner
+                && !CommunityPermissionRules.CanManagePrivateRoomAccess(
+                    access.Permissions)))
+        {
+            throw new ForbiddenException(
+                "You do not have permission to manage private room access.");
+        }
     }
 
     private static RoomMemberResponse ToResponse(

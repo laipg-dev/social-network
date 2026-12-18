@@ -109,19 +109,45 @@ public class CommunityRoleRepository : ICommunityRoleRepository
         await _dbContext.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task UpdateRangeAsync(
-        IReadOnlyList<CommunityRole> roles,
+    public async Task UpdateWithPermissionsAsync(
+        CommunityRole role,
+        IReadOnlyCollection<Guid> permissionIds,
+        Guid actorUserId,
         CancellationToken cancellationToken = default)
     {
-        _dbContext.CommunityRoles.UpdateRange(roles);
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await CommunityTransactionLock.AcquireAsync(_dbContext, role.CommunityId, cancellationToken);
+        await _authorization.RequireCommunityPermissionAsync(role.CommunityId, actorUserId,
+            CommunityPermissions.CommunityRoleManage, cancellationToken);
+
+        if (!await _dbContext.CommunityRoles.AnyAsync(
+                x => x.Id == role.Id && x.CommunityId == role.CommunityId,
+                cancellationToken))
+        {
+            throw new SocialNetwork.Application.Common.Exceptions.NotFoundException(
+                "Community role",
+                role.Id);
+        }
+
+        foreach (var tracked in _dbContext.ChangeTracker.Entries<RolePermission>()
+                     .Where(entry => entry.Entity.RoleId == role.Id).ToArray())
+        {
+            tracked.State = EntityState.Detached;
+        }
+
+        await _dbContext.RolePermissions
+            .Where(x => x.RoleId == role.Id)
+            .ExecuteDeleteAsync(cancellationToken);
+
+        _dbContext.Entry(role).State = EntityState.Modified;
+        _dbContext.RolePermissions.AddRange(permissionIds.Select(permissionId => new RolePermission
+        {
+            RoleId = role.Id,
+            PermissionId = permissionId
+        }));
 
         await _dbContext.SaveChangesAsync(cancellationToken);
-    }
-
-    public async Task SaveChangesAsync(
-        CancellationToken cancellationToken = default)
-    {
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     public async Task DeleteAsync(
@@ -140,7 +166,7 @@ public class CommunityRoleRepository : ICommunityRoleRepository
     {
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
         await CommunityTransactionLock.AcquireAsync(_dbContext, role.CommunityId, cancellationToken);
-        var actorAccess = await _authorization.RequireCommunityPermissionAsync(role.CommunityId, actorUserId,
+        await _authorization.RequireCommunityPermissionAsync(role.CommunityId, actorUserId,
             CommunityPermissions.CommunityRoleManage, cancellationToken);
         foreach (var tracked in _dbContext.ChangeTracker.Entries<CommunityRole>()
                      .Where(x => x.Entity.CommunityId == role.CommunityId && x.Entity.Id == role.Id).ToArray())
@@ -150,7 +176,6 @@ public class CommunityRoleRepository : ICommunityRoleRepository
             ?? throw new SocialNetwork.Application.Common.Exceptions.NotFoundException("Community role", role.Id);
         if (currentRole.Name == CommunityRoleDefaults.Owner)
             throw new SocialNetwork.Application.Common.Exceptions.BusinessRuleException("The Owner role cannot be modified or deleted.");
-        RolePositionRules.EnsureCanManagePosition(actorAccess, currentRole.Position);
         var otherDefaults = await _dbContext.CommunityRoles
             .Where(x => x.CommunityId == currentRole.CommunityId
                 && x.Id != currentRole.Id

@@ -109,7 +109,7 @@ public class RoomService : IRoomService
         CreateRoomRequest request,
         CancellationToken cancellationToken = default)
     {
-        var access = await _authorization.RequireCommunityPermissionAsync(
+        await _authorization.RequireCommunityPermissionAsync(
             communityId,
             currentUserId,
             CommunityPermissions.RoomCreate,
@@ -174,16 +174,15 @@ public class RoomService : IRoomService
         }
 
         await _roomRepository.AddAsync(room, currentUserId, cancellationToken);
+        var roomAccess = await _authorization.GetRoomAccessAsync(
+            room.Id,
+            currentUserId,
+            cancellationToken);
 
         return ToResponse(
             room,
             memberCount: room.IsPublic ? 0 : 1,
-            new RoomAccess
-            {
-                CanView = true,
-                IsRoomMember = !room.IsPublic,
-                Permissions = access.Permissions
-            });
+            roomAccess);
     }
     public async Task<RoomResponse> UpdateAsync(
         Guid currentUserId,
@@ -197,10 +196,10 @@ public class RoomService : IRoomService
             roomId,
             cancellationToken);
 
-        var access = await _authorization.RequireRoomPermissionAsync(
+        await _authorization.RequireRoomPermissionAsync(
             roomId,
             currentUserId,
-            CommunityPermissions.RoomManage,
+            CommunityPermissions.RoomEdit,
             cancellationToken);
 
         var name = NormalizeName(request.Name);
@@ -224,6 +223,10 @@ public class RoomService : IRoomService
         room.UpdatedAt = DateTime.UtcNow;
 
         await _roomRepository.UpdateAsync(room, currentUserId, cancellationToken);
+        var updatedAccess = await _authorization.GetRoomAccessAsync(
+            roomId,
+            currentUserId,
+            cancellationToken);
 
         var memberCount = await _roomRepository.GetMemberCountAsync(
             roomId,
@@ -232,7 +235,7 @@ public class RoomService : IRoomService
         return ToResponse(
             room,
             room.IsPublic ? 0 : memberCount,
-            access);
+            updatedAccess);
     }
 
     public async Task<RoomResponse> UpdateStatusAsync(
@@ -252,7 +255,7 @@ public class RoomService : IRoomService
         var access = await _authorization.RequireRoomPermissionAsync(
              roomId,
              currentUserId,
-             CommunityPermissions.RoomManage,
+             CommunityPermissions.RoomEdit,
              cancellationToken);
 
         if (!string.Equals(
@@ -287,28 +290,11 @@ public class RoomService : IRoomService
             roomId,
             cancellationToken);
 
-        var access = await _authorization.GetAccessAsync(
-            communityId,
+        await _authorization.RequireRoomPermissionAsync(
+            roomId,
             currentUserId,
+            CommunityPermissions.RoomDelete,
             cancellationToken);
-
-        if (!access.IsMember)
-        {
-            throw new ForbiddenException(
-                "You are not a member of this community.");
-        }
-
-        // Owner hoặc người có ROOM_MANAGE / ROOM_DELETE
-        // được phép xóa Room.
-        if (!access.IsOwner
-            && !access.Permissions.Contains(
-                CommunityPermissions.RoomManage)
-            && !access.Permissions.Contains(
-                CommunityPermissions.RoomDelete))
-        {
-            throw new ForbiddenException(
-                "You do not have permission to delete this room.");
-        }
 
         await _roomRepository.DeleteAsync(
             room,
@@ -325,7 +311,7 @@ public class RoomService : IRoomService
         await _authorization.RequireCommunityPermissionAsync(
             communityId,
             currentUserId,
-            CommunityPermissions.RoomManage,
+            CommunityPermissions.RoomEdit,
             cancellationToken);
 
         var rooms = await _roomRepository.GetByCommunityAsync(
@@ -334,6 +320,11 @@ public class RoomService : IRoomService
 
         var roomsById = rooms.ToDictionary(x => x.Id);
         var items = request.Items;
+        var roomAccesses = await _authorization.GetRoomAccessesAsync(
+            communityId,
+            currentUserId,
+            items.Select(x => x.RoomId).Distinct().ToArray(),
+            cancellationToken);
 
         if (items.Select(x => x.RoomId).Distinct().Count() != items.Count)
         {
@@ -356,6 +347,12 @@ public class RoomService : IRoomService
         foreach (var item in items)
         {
             if (!roomsById.TryGetValue(item.RoomId, out var room))
+            {
+                throw new NotFoundException("Room", item.RoomId);
+            }
+
+            if (!roomAccesses.TryGetValue(item.RoomId, out var roomAccess)
+                || !roomAccess.CanView)
             {
                 throw new NotFoundException("Room", item.RoomId);
             }

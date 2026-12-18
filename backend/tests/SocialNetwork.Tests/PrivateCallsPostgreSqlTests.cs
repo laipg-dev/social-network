@@ -8,6 +8,7 @@ using Npgsql;
 using SocialNetwork.Api.Controllers;
 using SocialNetwork.Api.Hubs;
 using SocialNetwork.Api.Realtime;
+using SocialNetwork.Api.Services.Calls;
 using SocialNetwork.Application.Common.Interfaces;
 using SocialNetwork.Application.Common.Realtime;
 using SocialNetwork.Domain.Identity.Entities;
@@ -123,8 +124,9 @@ public sealed class PrivateCallsPostgreSqlTests
         }
         public PrivateCallsController Controller(Guid userId)
         {
-            var controller = new PrivateCallsController(Context(), new StubUser(userId), new StubLiveKit(), new StubCoordinator(),
-                new StubNotifier(), services.GetRequiredService<IHubContext<RealtimeHub>>());
+            var service = new PrivateCallService(Context(), new StubUser(userId), new StubLiveKit(), new StubCoordinator(),
+                new StubNotifier(), services.GetRequiredService<IHubContext<RealtimeHub>>(), services.GetRequiredService<ILogger<PrivateCallService>>());
+            var controller = new PrivateCallsController(service);
             var http = new DefaultHttpContext();
             http.Request.Headers["X-Voice-Device-Id"] = "private-call-test-device";
             controller.ControllerContext = new ControllerContext { HttpContext = http };
@@ -159,6 +161,7 @@ public sealed class PrivateCallsPostgreSqlTests
         public Task<bool?> IsUserAudioUnmutedAndVerifyAsync(Guid userId, string roomName, string participantIdentity, CancellationToken cancellationToken) => Task.FromResult<bool?>(true);
         public Task<bool> MuteParticipantAudioAndVerifyAsync(Guid userId, string roomName, string participantIdentity, CancellationToken cancellationToken) => Task.FromResult(true);
         public Task<bool> SetParticipantAudioMutedAndVerifyAsync(Guid userId, string roomName, string participantIdentity, bool muted, CancellationToken cancellationToken) => Task.FromResult(true);
+        public Task<bool> RemoveParticipantAndVerifyAsync(Guid userId, string roomName, string participantIdentity, CancellationToken cancellationToken) => Task.FromResult(true);
     }
     private sealed class StubCoordinator : IVoiceSessionTokenService
     {

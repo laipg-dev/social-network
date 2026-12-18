@@ -26,23 +26,34 @@ export function PrivateCallCenter() {
   const [error, setError] = useState<string | null>(null)
   const [elapsed, setElapsed] = useState(0)
   const tokenInFlight = useRef(false)
+  const actionInFlight = useRef(false)
+  const accessRef = useRef<PrivateCallAccess | null>(null)
   const connectedSent = useRef<string | null>(null)
   const disconnectedEnded = useRef<string | null>(null)
   const room = useVoiceRoom(access, true)
+
+  const updateAccess = useCallback((value: PrivateCallAccess | null) => {
+    accessRef.current = value
+    setAccess(value)
+  }, [])
 
   const sync = useCallback(async () => {
     try {
       const latest = await privateCallService.active()
       setCall(latest)
-      if (!latest || terminal.has(latest.status)) { setAccess(null); return }
-      if (latest.status !== 'RINGING' && !access && !tokenInFlight.current) {
+      if (!latest || terminal.has(latest.status)) { updateAccess(null); return }
+      if (latest.status !== 'RINGING' && !accessRef.current && !actionInFlight.current && !tokenInFlight.current) {
         tokenInFlight.current = true
-        try { await activatePrivateCallMicrophoneLock(); setAccess(await privateCallService.token(latest.callId)) }
+        try {
+          await activatePrivateCallMicrophoneLock()
+          if (actionInFlight.current) return
+          updateAccess(await privateCallService.token(latest.callId))
+        }
         catch (cause) { releasePrivateCallMicrophoneLock(); throw cause }
         finally { tokenInFlight.current = false }
       }
     } catch { /* Reconnect/poll will retry; backend remains the state source. */ }
-  }, [access])
+  }, [updateAccess])
 
   useEffect(() => { void sync() }, [sync])
   useEffect(() => {
@@ -52,11 +63,17 @@ export function PrivateCallCenter() {
     const events = ['PrivateCallIncoming', 'PrivateCallStateChanged', 'PrivateCallConnecting', 'PrivateCallConnected', 'PrivateCallRejected', 'PrivateCallCancelled', 'PrivateCallEnded', 'PrivateCallMissed', 'PrivateCallFailed']
     const refresh = () => { if (active) void sync() }
     events.forEach(name => connection.on(name, refresh))
-    connection.onreconnected(refresh)
-    connection.onclose(() => { if (active) setTimeout(refresh, 1500) })
-    void (async () => { try { if (await getRealtimeAccessToken()) await connection.start(); refresh() } catch { refresh() } })()
-    const timer = window.setInterval(refresh, 5000)
-    return () => { active = false; window.clearInterval(timer); events.forEach(name => connection.off(name, refresh)); void connection.stop() }
+    let timer = 0
+    const schedulePoll = () => {
+      if (!active) return
+      if (timer) window.clearInterval(timer)
+      timer = window.setInterval(refresh, connection.state === 'Connected' ? 30_000 : 5_000)
+    }
+    connection.onreconnected(() => { refresh(); schedulePoll() })
+    connection.onclose(() => { if (active) { setTimeout(refresh, 1500); schedulePoll() } })
+    schedulePoll()
+    void (async () => { try { if (await getRealtimeAccessToken()) await connection.start() } catch { /* Polling remains the recovery path. */ } finally { refresh(); schedulePoll() } })()
+    return () => { active = false; if (timer) window.clearInterval(timer); events.forEach(name => connection.off(name, refresh)); void connection.stop() }
   }, [user?.userId, sync])
 
   useEffect(() => {
@@ -82,8 +99,8 @@ export function PrivateCallCenter() {
     if (!call || !['CONNECTING', 'CONNECTED'].includes(call.status) || !['disconnected', 'error'].includes(room.status)
       || (room.status !== 'error' && connectedSent.current !== call.callId) || disconnectedEnded.current === call.callId) return
     disconnectedEnded.current = call.callId
-    void privateCallService.end(call.callId).then(() => { setAccess(null); void sync() }).catch(() => undefined)
-  }, [room.status, call, sync])
+    void privateCallService.end(call.callId).then(() => { updateAccess(null); void sync() }).catch(() => undefined)
+  }, [room.status, call, sync, updateAccess])
 
   useEffect(() => {
     if (!call?.connectedAt) { setElapsed(0); return }
@@ -95,10 +112,16 @@ export function PrivateCallCenter() {
     if (!call || busy) return
     setBusy(true); setError(null)
     try {
-      if (action === 'accept') { await activatePrivateCallMicrophoneLock(); setAccess(await privateCallService.accept(call.callId)); setCall(await privateCallService.get(call.callId)) }
-      else { await privateCallService[action](call.callId); setAccess(null); await sync() }
-    } catch (cause) { if (action === 'accept') releasePrivateCallMicrophoneLock(); setError(getErrorMessage(cause, 'The call action failed.')); await sync() }
-    finally { setBusy(false) }
+      actionInFlight.current = true
+      if (action === 'accept') {
+        await activatePrivateCallMicrophoneLock()
+        const granted = await privateCallService.accept(call.callId)
+        updateAccess(granted)
+        try { setCall(await privateCallService.get(call.callId)) } catch { setCall({ ...call, status: 'CONNECTING' }) }
+      }
+      else { await privateCallService[action](call.callId); updateAccess(null); await sync() }
+    } catch (cause) { if (action === 'accept' && !accessRef.current) releasePrivateCallMicrophoneLock(); setError(getErrorMessage(cause, 'The call action failed.')); await sync() }
+    finally { actionInFlight.current = false; setBusy(false) }
   }
 
   if (!user) return null

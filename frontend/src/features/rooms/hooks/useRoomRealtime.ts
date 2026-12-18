@@ -4,6 +4,9 @@ import { useQueryClient } from '@tanstack/react-query'
 import { createRealtimeConnection } from '@/services/signalr/realtime'
 import { getRealtimeAccessToken } from '@/features/auth/services/session'
 import { roomKeys } from './useRooms'
+import { roomService } from '../services/roomService'
+import type { RoomMessagePages } from '../utils/messageReactions'
+import { removeMessageFromPages, replaceMessageInPages, updateMessageReactionInPages, upsertMessageInPages } from '../utils/messageReactions'
 import type { RoomMessage } from '../types'
 
 type RoomEvent = {
@@ -30,7 +33,44 @@ function readRoomEvent(value: unknown): RoomEvent | null {
   return event
 }
 
-export function useRoomRealtime(roomId: string, enabled: boolean) {
+function readCreatedMessage(event: RoomEvent): RoomMessage | null {
+  const payload = event.payload
+  const id = asString(payload?.id)
+  const senderId = asString(payload?.actorId) ?? asString(payload?.senderId)
+  const createdAt = asString(payload?.createdAt) ?? asString(event.occurredAtUtc)
+  const content = payload?.content
+  const replyToMessageId = payload?.replyToMessageId
+  const replyToContent = payload?.replyToContent
+  const attachmentIds = payload?.attachmentIds
+  const reactions = payload?.reactions
+  if (!id || !senderId || !createdAt
+    || (content !== null && typeof content !== 'string')
+    || (replyToMessageId !== null && typeof replyToMessageId !== 'string')
+    || (replyToContent !== null && typeof replyToContent !== 'string')
+    || !Array.isArray(attachmentIds)) return null
+  const parsedAttachments = attachmentIds.filter((item): item is string => typeof item === 'string')
+  if (parsedAttachments.length !== attachmentIds.length || !reactions || typeof reactions !== 'object' || Array.isArray(reactions)) return null
+  const parsedReactions: Record<string, number> = {}
+  for (const [type, count] of Object.entries(reactions)) {
+    if (typeof count !== 'number') return null
+    parsedReactions[type] = count
+  }
+  return {
+    id,
+    roomId: event.scopeId!,
+    senderId,
+    content,
+    replyToMessageId,
+    replyToContent,
+    createdAt,
+    updatedAt: asString(payload?.updatedAt),
+    reactions: parsedReactions,
+    attachmentIds: parsedAttachments,
+    myReaction: null,
+  }
+}
+
+export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId: string | null) {
   const client = useQueryClient()
   const [status, setStatus] = useState<ConnectionStatus>('disconnected')
 
@@ -40,9 +80,25 @@ export function useRoomRealtime(roomId: string, enabled: boolean) {
     let subscribed = false
     let retryTimer: number | undefined
     let retryDelay = 1000
+    let reactionFetchVersion = 0
+    const reactionFetchVersions = new Map<string, number>()
     const handledEventIds = new Set<string>()
     const connection = createRealtimeConnection({ getAccessToken: getRealtimeAccessToken })
     const invalidateMessages = () => void client.invalidateQueries({ queryKey: roomKeys.messages(roomId) })
+    const updateUnreadCount = (update: (count: number) => number) => {
+      const key = roomKeys.unread(roomId)
+      if (client.getQueryData<number>(key) === undefined) {
+        void client.invalidateQueries({ queryKey: key })
+        return
+      }
+      void client.cancelQueries({ queryKey: key, exact: true }).then(() => {
+        client.setQueryData<number>(key, old => old === undefined ? old : update(old))
+      })
+    }
+    const markUnreadCountRead = () => {
+      const key = roomKeys.unread(roomId)
+      void client.cancelQueries({ queryKey: key, exact: true }).then(() => client.setQueryData(key, 0))
+    }
     const invalidateRelated = () => void Promise.all([
       client.invalidateQueries({ queryKey: roomKeys.messages(roomId) }),
       client.invalidateQueries({ queryKey: roomKeys.pins(roomId) }),
@@ -50,7 +106,27 @@ export function useRoomRealtime(roomId: string, enabled: boolean) {
     ])
     const onMessageCreated = (raw: unknown) => {
       const event = readRoomEvent(raw)
-      if (event?.scopeId?.replaceAll('-', '').toLowerCase() === roomId.replaceAll('-', '').toLowerCase()) invalidateRelated()
+      if (event?.scopeId?.replaceAll('-', '').toLowerCase() !== roomId.replaceAll('-', '').toLowerCase()) return
+      const message = readCreatedMessage(event)
+      const senderId = asString(event.payload?.actorId) ?? asString(event.payload?.senderId)
+      if (message) {
+        const key = roomKeys.messages(roomId)
+        if (client.getQueryData<RoomMessagePages>(key))
+          client.setQueryData<RoomMessagePages>(key, old => upsertMessageInPages(old, message))
+        else invalidateMessages()
+      } else if (senderId?.toLowerCase() !== currentUserId?.toLowerCase()) {
+        const messageId = asString(event.payload?.id)
+        if (!messageId) { invalidateMessages(); return }
+        void roomService.getMessage(roomId, messageId).then(created => {
+          const key = roomKeys.messages(roomId)
+          if (client.getQueryData<RoomMessagePages>(key))
+            client.setQueryData<RoomMessagePages>(key, old => upsertMessageInPages(old, created))
+          else invalidateMessages()
+        }).catch(invalidateMessages)
+      } else {
+        invalidateMessages()
+      }
+      if (senderId?.toLowerCase() !== currentUserId?.toLowerCase()) updateUnreadCount(count => count + 1)
     }
     const onMessageUpdated = (raw: unknown) => {
       const event = readRoomEvent(raw)
@@ -58,40 +134,76 @@ export function useRoomRealtime(roomId: string, enabled: boolean) {
       const id = asString(event.payload?.id)
       const content = asString(event.payload?.content)
       if (!id || content === null) { invalidateMessages(); return }
-      let found = false
-      client.setQueryData<{ pages: Array<{ items: RoomMessage[]; nextCursor: string | null }>; pageParams: unknown[] }>(roomKeys.messages(roomId), old => {
+      let changed = false
+      client.setQueryData<RoomMessagePages>(roomKeys.messages(roomId), old => {
         if (!old) return old
         const pages = old.pages.map(page => ({ ...page, items: page.items.map(message => {
-          if (message.id !== id) return message
-          const incomingAt = event.occurredAtUtc ? Date.parse(event.occurredAtUtc) : Number.NaN
-          const currentAt = Date.parse(message.updatedAt ?? message.createdAt)
-          if (Number.isFinite(incomingAt) && Number.isFinite(currentAt) && incomingAt < currentAt) return message
-          found = true
-          return { ...message, content, updatedAt: event.occurredAtUtc ?? message.updatedAt }
+          if (message.id === id) {
+            const incomingAt = event.occurredAtUtc ? Date.parse(event.occurredAtUtc) : Number.NaN
+            const currentAt = Date.parse(message.updatedAt ?? message.createdAt)
+            if (Number.isFinite(incomingAt) && Number.isFinite(currentAt) && incomingAt < currentAt) return message
+            changed = true
+            return { ...message, content, updatedAt: event.occurredAtUtc ?? message.updatedAt }
+          }
+          if (message.replyToMessageId === id && message.replyToContent !== content) {
+            changed = true
+            return { ...message, replyToContent: content }
+          }
+          return message
         }) }))
-        return found ? { ...old, pages } : old
+        return changed ? { ...old, pages } : old
       })
-      if (!found) invalidateMessages()
     }
     const onMessageDeleted = (raw: unknown) => {
       const event = readRoomEvent(raw)
       if (!event || event.scopeId?.replaceAll('-', '').toLowerCase() !== roomId.replaceAll('-', '').toLowerCase()) return
       const id = asString(event.payload?.id)
       if (!id) { invalidateRelated(); return }
-      client.setQueryData<{ pages: Array<{ items: RoomMessage[]; nextCursor: string | null }>; pageParams: unknown[] }>(roomKeys.messages(roomId), old => old && ({ ...old, pages: old.pages.map(page => ({ ...page, items: page.items.filter(message => message.id !== id) })) }))
+      client.setQueryData<RoomMessagePages>(roomKeys.messages(roomId), old => removeMessageFromPages(old, id))
       void Promise.all([client.invalidateQueries({ queryKey: roomKeys.pins(roomId) }), client.invalidateQueries({ queryKey: roomKeys.unread(roomId) })])
     }
     const onReactionUpdated = (raw: unknown) => {
       const event = readRoomEvent(raw)
-      if (event?.scopeId?.replaceAll('-', '').toLowerCase() === roomId.replaceAll('-', '').toLowerCase()) invalidateMessages()
+      if (event?.scopeId?.replaceAll('-', '').toLowerCase() !== roomId.replaceAll('-', '').toLowerCase()) return
+      const messageId = asString(event.payload?.messageId)
+      const actorId = asString(event.payload?.userId)
+      const rawType = event.payload?.type
+      if (!messageId || !actorId || (rawType !== null && typeof rawType !== 'string')) { invalidateMessages(); return }
+
+      const type = typeof rawType === 'string' ? rawType.toUpperCase() : null
+      const version = ++reactionFetchVersion
+      reactionFetchVersions.set(messageId, version)
+      if (reactionFetchVersions.size > 500) reactionFetchVersions.delete(reactionFetchVersions.keys().next().value!)
+
+      if (currentUserId && actorId.toLowerCase() === currentUserId.toLowerCase()) {
+        client.setQueryData<RoomMessagePages>(roomKeys.messages(roomId), old =>
+          updateMessageReactionInPages(old, messageId, type))
+        return
+      }
+
+      const cached = client.getQueryData<RoomMessagePages>(roomKeys.messages(roomId))
+      if (!cached?.pages.some(page => page.items.some(message => message.id === messageId))) return
+      void roomService.getMessage(roomId, messageId).then(message => {
+        if (reactionFetchVersions.get(messageId) !== version) return
+        client.setQueryData<RoomMessagePages>(roomKeys.messages(roomId), old =>
+          replaceMessageInPages(old, message))
+      }).catch(() => {
+        if (reactionFetchVersions.get(messageId) === version) invalidateMessages()
+      })
     }
     const onPinChanged = (raw: unknown) => {
       const event = readRoomEvent(raw)
-      if (event?.scopeId?.replaceAll('-', '').toLowerCase() === roomId.replaceAll('-', '').toLowerCase()) void Promise.all([client.invalidateQueries({ queryKey: roomKeys.pins(roomId) }), client.invalidateQueries({ queryKey: roomKeys.messages(roomId) })])
+      if (event?.scopeId?.replaceAll('-', '').toLowerCase() === roomId.replaceAll('-', '').toLowerCase()) void client.invalidateQueries({ queryKey: roomKeys.pins(roomId) })
     }
     const onReadStateUpdated = (raw: unknown) => {
       const event = readRoomEvent(raw)
-      if (event?.scopeId?.replaceAll('-', '').toLowerCase() === roomId.replaceAll('-', '').toLowerCase()) void client.invalidateQueries({ queryKey: roomKeys.unread(roomId) })
+      if (event?.scopeId?.replaceAll('-', '').toLowerCase() !== roomId.replaceAll('-', '').toLowerCase()) return
+      const readerId = asString(event.payload?.userId)
+      if (readerId?.toLowerCase() !== currentUserId?.toLowerCase()) return
+      const readMessageId = asString(event.payload?.messageId)
+      const latestId = client.getQueryData<RoomMessagePages>(roomKeys.messages(roomId))?.pages[0]?.items[0]?.id
+      if (readMessageId && latestId === readMessageId) markUnreadCountRead()
+      else void client.invalidateQueries({ queryKey: roomKeys.unread(roomId), exact: true })
     }
     const handleEvent = (raw: unknown) => {
       const event = readRoomEvent(raw)
@@ -160,7 +272,7 @@ export function useRoomRealtime(roomId: string, enabled: boolean) {
       if (subscribed && connection.state === HubConnectionState.Connected) void connection.invoke('UnsubscribeResource', 'ROOM', roomId).catch(() => undefined)
       void connection.stop()
     }
-  }, [client, enabled, roomId])
+  }, [client, currentUserId, enabled, roomId])
 
   return status
 }

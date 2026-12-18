@@ -1,4 +1,7 @@
 ﻿import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { RoomMessage } from '../types'
+import type { RoomMessagePages } from '../utils/messageReactions'
+import { removeMessageFromPages, replaceMessageInPages, updateMessageReactionInPages, upsertMessageInPages } from '../utils/messageReactions'
 import { roomService } from '../services/roomService'
 import { communityService } from '@/features/communities/services/communityService'
 export const roomKeys = {
@@ -38,18 +41,71 @@ export function useRoom(communityId: string, roomId: string) { return useQuery({
 export function useRoomMessages(roomId: string) { return useInfiniteQuery({ queryKey: roomKeys.messages(roomId), queryFn: ({ pageParam }) => roomService.history(roomId, pageParam ?? undefined), initialPageParam: null as string | null, getNextPageParam: page => page.nextCursor ?? undefined, enabled: Boolean(roomId) }) }
 export function useRoomPins(roomId: string, enabled: boolean) { return useQuery({ queryKey: roomKeys.pins(roomId), queryFn: () => roomService.pins(roomId), enabled: Boolean(roomId) && enabled }) }
 export function useRoomSearch(roomId: string, query: string, enabled: boolean) { return useQuery({ queryKey: roomKeys.search(roomId, query), queryFn: () => roomService.search(roomId, query), enabled: Boolean(roomId && enabled && query.trim().length >= 2) }) }
-export function useUnreadCount(roomId: string) { return useQuery({ queryKey: roomKeys.unread(roomId), queryFn: () => roomService.unreadCount(roomId), enabled: Boolean(roomId) }) }
+export function useUnreadCount(roomId: string) { return useQuery({ queryKey: roomKeys.unread(roomId), queryFn: ({ signal }) => roomService.unreadCount(roomId, signal), enabled: Boolean(roomId) }) }
 export function useRoomMessageActions(roomId: string) {
   const client = useQueryClient()
-  const refresh = async () => { await Promise.all([client.invalidateQueries({ queryKey: roomKeys.messages(roomId) }), client.invalidateQueries({ queryKey: roomKeys.pins(roomId) }), client.invalidateQueries({ queryKey: roomKeys.unread(roomId) })]) }
+  const cacheNewMessage = (message: RoomMessage) => {
+    const key = roomKeys.messages(roomId)
+    if (!client.getQueryData<RoomMessagePages>(key)) {
+      void client.invalidateQueries({ queryKey: key })
+      return
+    }
+    client.setQueryData<RoomMessagePages>(key, old => upsertMessageInPages(old, message))
+  }
+  const cacheUpdatedMessage = (message: RoomMessage) => {
+    const key = roomKeys.messages(roomId)
+    if (!client.getQueryData<RoomMessagePages>(key)) {
+      void client.invalidateQueries({ queryKey: key })
+      return
+    }
+    client.setQueryData<RoomMessagePages>(key, old => replaceMessageInPages(old, message))
+  }
+  const refreshPins = () => client.invalidateQueries({ queryKey: roomKeys.pins(roomId) })
+  const refreshMessages = () => client.invalidateQueries({ queryKey: roomKeys.messages(roomId) })
+  const reactionCacheKey = roomKeys.messages(roomId)
+  const optimisticReaction = {
+    onMutate: async ({ messageId, nextType }: { messageId: string; nextType: string | null }) => {
+      await client.cancelQueries({ queryKey: reactionCacheKey })
+      const current = client.getQueryData<RoomMessagePages>(reactionCacheKey)?.pages
+        .flatMap(page => page.items)
+        .find(message => message.id === messageId)
+      if (!current) return { messageId, previousMyReaction: null, hadCachedMessage: false }
+      client.setQueryData<RoomMessagePages>(reactionCacheKey, old =>
+        updateMessageReactionInPages(old, messageId, nextType))
+      return { messageId, previousMyReaction: current.myReaction, hadCachedMessage: true }
+    },
+    onError: (_error: unknown, _variables: { messageId: string; nextType: string | null }, context?: { messageId: string; previousMyReaction: string | null; hadCachedMessage: boolean }) => {
+      if (!context?.hadCachedMessage) return
+      client.setQueryData<RoomMessagePages>(reactionCacheKey, old =>
+        updateMessageReactionInPages(old, context.messageId, context.previousMyReaction))
+    },
+  }
   return {
-    send: useMutation({ mutationFn: ({ content, replyToMessageId }: { content: string; replyToMessageId?: string }) => roomService.send(roomId, content, replyToMessageId), onSuccess: refresh }),
-    edit: useMutation({ mutationFn: ({ messageId, content }: { messageId: string; content: string }) => roomService.edit(roomId, messageId, content), onSuccess: refresh }),
-    delete: useMutation({ mutationFn: (messageId: string) => roomService.delete(roomId, messageId), onSuccess: refresh }),
-    react: useMutation({ mutationFn: ({ messageId, type }: { messageId: string; type: string }) => roomService.react(roomId, messageId, type), onSuccess: refresh }),
-    removeReaction: useMutation({ mutationFn: (messageId: string) => roomService.removeReaction(roomId, messageId), onSuccess: refresh }),
-    pin: useMutation({ mutationFn: (messageId: string) => roomService.pin(roomId, messageId), onSuccess: refresh }),
-    unpin: useMutation({ mutationFn: (messageId: string) => roomService.unpin(roomId, messageId), onSuccess: refresh }),
-    markRead: useMutation({ mutationFn: (messageId: string) => roomService.markRead(roomId, messageId), onSuccess: () => client.invalidateQueries({ queryKey: roomKeys.unread(roomId) }) }),
+    send: useMutation({ mutationFn: ({ content, replyToMessageId }: { content: string; replyToMessageId?: string }) => roomService.send(roomId, content, replyToMessageId), onSuccess: cacheNewMessage }),
+    edit: useMutation({ mutationFn: ({ messageId, content }: { messageId: string; content: string }) => roomService.edit(roomId, messageId, content), onSuccess: cacheUpdatedMessage }),
+    delete: useMutation({
+      mutationFn: (messageId: string) => roomService.delete(roomId, messageId),
+      onSuccess: (_data, messageId) => {
+        client.setQueryData<RoomMessagePages>(roomKeys.messages(roomId), old => removeMessageFromPages(old, messageId))
+        void refreshPins()
+      },
+    }),
+    react: useMutation({
+      mutationFn: ({ messageId, nextType }: { messageId: string; nextType: string | null }) =>
+        nextType ? roomService.react(roomId, messageId, nextType) : roomService.removeReaction(roomId, messageId),
+      ...optimisticReaction,
+    }),
+    removeReaction: useMutation({ mutationFn: (messageId: string) => roomService.removeReaction(roomId, messageId), onSuccess: refreshMessages }),
+    pin: useMutation({ mutationFn: (messageId: string) => roomService.pin(roomId, messageId), onSuccess: refreshPins }),
+    unpin: useMutation({ mutationFn: (messageId: string) => roomService.unpin(roomId, messageId), onSuccess: refreshPins }),
+    markRead: useMutation({
+      mutationFn: (messageId: string) => roomService.markRead(roomId, messageId),
+      onSuccess: async (_data, messageId) => {
+        const unreadKey = roomKeys.unread(roomId)
+        await client.cancelQueries({ queryKey: unreadKey, exact: true })
+        const latestId = client.getQueryData<RoomMessagePages>(roomKeys.messages(roomId))?.pages[0]?.items[0]?.id
+        if (!latestId || latestId === messageId) client.setQueryData(unreadKey, 0)
+      },
+    }),
   }
 }

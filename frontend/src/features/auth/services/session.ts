@@ -6,7 +6,8 @@ let refreshInFlight: Promise<boolean> | null = null
 let onSessionExpired: (() => void) | null = null
 const refreshKey = 'social.refreshToken'
 export const getAccessToken = () => accessToken
-export async function getRealtimeAccessToken() {
+/** Returns the current backend JWT, refreshing it before use when needed. */
+export async function getCurrentAccessToken() {
   if (!accessToken) { await refreshSession(); return accessToken }
   try {
     const payload = JSON.parse(atob(accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) as { exp?: number }
@@ -15,7 +16,11 @@ export async function getRealtimeAccessToken() {
   return accessToken
 }
 export const setSessionExpiredHandler = (handler: () => void) => { onSessionExpired = handler }
-configureAccessTokenProvider(getAccessToken)
+// API requests and SignalR both use the same backend access JWT lifecycle.
+configureAccessTokenProvider(getCurrentAccessToken)
+
+/** Kept as the SignalR-facing name; this is still the backend JWT, not a LiveKit token. */
+export const getRealtimeAccessToken = getCurrentAccessToken
 
 export function saveSession(auth: AuthResponse) {
   accessToken = auth.accessToken

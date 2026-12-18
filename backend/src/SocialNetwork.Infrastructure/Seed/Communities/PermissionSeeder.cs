@@ -15,17 +15,15 @@ public static class PermissionSeeder
         (CommunityPermissions.CommunityRoleView, "View community roles."),
         (CommunityPermissions.CommunityRoleManage, "Manage community roles and permissions."),
         (CommunityPermissions.RoomCreate, "Create rooms."),
-        (CommunityPermissions.RoomManage, "Manage room settings and permission overrides."),
-        (CommunityPermissions.RoomDelete, "Delete rooms."),
-        (CommunityPermissions.RoomAccessManage, "Manage room access."),
+        (CommunityPermissions.RoomManage, "Edit, configure, reorder, change status, and delete rooms."),
         (CommunityPermissions.MessageSend, "Send messages."),
         (CommunityPermissions.MessageDeleteOwn, "Delete own messages."),
         (CommunityPermissions.MessageDeleteAny, "Delete any message."),
         (CommunityPermissions.MessagePin, "Pin messages."),
         (CommunityPermissions.RoomMemberView, "View room members."),
         (CommunityPermissions.RoomMemberManage, "Manage room members."),
-        (CommunityPermissions.CallMuteMember, "Mute community call members."),
-        (CommunityPermissions.CallRemoveMember, "Remove community call members.")
+        (CommunityPermissions.CallMuteMember, "Mute members in community voice rooms."),
+        (CommunityPermissions.CallRemoveMember, "Remove members from community voice rooms.")
     ];
 
     public static async Task SeedAsync(

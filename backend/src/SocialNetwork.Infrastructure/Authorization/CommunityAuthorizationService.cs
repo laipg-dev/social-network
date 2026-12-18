@@ -22,92 +22,22 @@ public class CommunityAuthorizationService : ICommunityAuthorization
         Guid userId,
         CancellationToken cancellationToken = default)
     {
-        var community = await _dbContext.Communities
-            .AsNoTracking()
+        var community = await _dbContext.Communities.AsNoTracking()
             .Where(x => x.Id == communityId)
-            .Select(x => new { x.OwnerId })
+            .Select(x => new CommunityAuthorizationSnapshot(
+                x.OwnerId,
+                _dbContext.CommunityMembers
+                    .Where(member => member.CommunityId == communityId && member.UserId == userId)
+                    .Select(member => member.Status)
+                    .FirstOrDefault(),
+                _dbContext.CommunityBans.Any(ban => ban.CommunityId == communityId && ban.UserId == userId
+                    && ban.RevokedAt == null
+                    && (ban.ExpiresAt == null || ban.ExpiresAt > DateTime.UtcNow))))
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new NotFoundException("Community", communityId);
 
-        var membership = await _dbContext.CommunityMembers
-            .AsNoTracking()
-            .Where(x => x.CommunityId == communityId
-                && x.UserId == userId)
-            .Select(x => new { x.Status })
-            .FirstOrDefaultAsync(cancellationToken);
-
-        var isBanned = await _dbContext.CommunityBans.AsNoTracking().AnyAsync(x =>
-            x.CommunityId == communityId && x.UserId == userId && x.RevokedAt == null
-            && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), cancellationToken);
-
-        var roles = await _dbContext.CommunityMemberRoles
-            .AsNoTracking()
-            .Where(x => x.CommunityId == communityId
-                && x.UserId == userId)
-            .OrderByDescending(x => x.Role.Position)
-            .Select(x => new CommunityRoleSummary
-            {
-                Id = x.Role.Id,
-                Name = x.Role.Name,
-                Position = x.Role.Position
-            })
-            .ToListAsync(cancellationToken);
-
-        var isOwner = community.OwnerId == userId;
-
-        var isActiveMember = !isBanned && membership is not null
-            && membership.Status == CommunityMemberStatus.Active;
-
-        var hasMembership = !isBanned && membership is not null
-            && membership.Status is CommunityMemberStatus.Active
-                or CommunityMemberStatus.Pending;
-
-        if (isOwner && !isBanned)
-        {
-            return new CommunityAccess
-            {
-                IsOwner = true,
-                HasMembership = true,
-                IsMember = true,
-                MembershipStatus = membership?.Status
-                    ?? CommunityMemberStatus.Active,
-                Roles = roles,
-                Permissions = CommunityPermissions.All
-            };
-        }
-
-        if (!isActiveMember)
-        {
-            return new CommunityAccess
-            {
-                IsOwner = false,
-                IsBanned = isBanned,
-                HasMembership = hasMembership,
-                IsMember = false,
-                MembershipStatus = membership?.Status,
-                Roles = hasMembership ? roles : []
-            };
-        }
-
-        var permissions = await _dbContext.CommunityMemberRoles
-            .AsNoTracking()
-            .Where(x => x.CommunityId == communityId
-                && x.UserId == userId)
-            .SelectMany(x => x.Role.Permissions)
-            .Select(x => x.Permission.Code)
-            .Distinct()
-            .ToListAsync(cancellationToken);
-
-        return new CommunityAccess
-        {
-            IsOwner = false,
-            IsBanned = false,
-            HasMembership = true,
-            IsMember = true,
-            MembershipStatus = membership!.Status,
-            Roles = roles,
-            Permissions = permissions
-        };
+        var roleRows = await GetRolePermissionRowsAsync(communityId, userId, cancellationToken);
+        return BuildCommunityAccess(community, userId, roleRows);
     }
 
     public async Task<CommunityAccess> RequireCommunityPermissionAsync(
@@ -132,7 +62,7 @@ public class CommunityAuthorizationService : ICommunityAuthorization
                 "You are not a member of this community.");
         }
 
-        if (!access.Permissions.Contains(permission))
+        if (!HasPermission(access.Permissions, permission))
         {
             throw new ForbiddenException(
                 "You do not have permission to perform this action.");
@@ -141,43 +71,62 @@ public class CommunityAuthorizationService : ICommunityAuthorization
         return access;
     }
 
+    private static bool HasPermission(
+        IReadOnlyCollection<string> permissions,
+        string requiredPermission)
+    {
+        if (permissions.Contains(requiredPermission, StringComparer.Ordinal))
+        {
+            return true;
+        }
+
+        return requiredPermission is CommunityPermissions.RoomEdit
+                or CommunityPermissions.RoomDelete
+            && permissions.Contains(
+                CommunityPermissions.RoomManage,
+                StringComparer.Ordinal);
+    }
+
     public async Task<RoomAccess> GetRoomAccessAsync(
         Guid roomId,
         Guid userId,
         CancellationToken cancellationToken = default)
     {
-        var room = await _dbContext.Rooms
-            .AsNoTracking()
+        var room = await _dbContext.Rooms.AsNoTracking()
             .Where(x => x.Id == roomId)
-            .Select(x => new { x.CommunityId, x.IsPublic })
+            .Select(x => new RoomAuthorizationSnapshot(
+                x.CommunityId,
+                x.Type,
+                x.IsPublic,
+                x.Community.OwnerId,
+                _dbContext.CommunityMembers
+                    .Where(member => member.CommunityId == x.CommunityId && member.UserId == userId)
+                    .Select(member => member.Status)
+                    .FirstOrDefault(),
+                _dbContext.CommunityBans.Any(ban => ban.CommunityId == x.CommunityId && ban.UserId == userId
+                    && ban.RevokedAt == null
+                    && (ban.ExpiresAt == null || ban.ExpiresAt > DateTime.UtcNow)),
+                _dbContext.RoomMembers.Any(member => member.RoomId == roomId && member.UserId == userId)))
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new NotFoundException("Room", roomId);
 
-        var access = await GetAccessAsync(
-            room.CommunityId,
-            userId,
-            cancellationToken);
+        var isOwner = room.OwnerId == userId && !room.IsBanned;
+        var isActiveMember = !room.IsBanned && room.MembershipStatus == CommunityMemberStatus.Active;
+        var roleRows = isOwner || !isActiveMember
+            ? []
+            : await GetRolePermissionRowsAsync(room.CommunityId, userId, cancellationToken);
+        var access = BuildCommunityAccess(room.ToCommunitySnapshot(), userId, roleRows);
+        var roleIds = roleRows.Select(x => x.RoleId).Distinct().ToArray();
 
-        var isRoomMember = await _dbContext.RoomMembers
-            .AsNoTracking()
-            .AnyAsync(
-                x => x.RoomId == roomId
-                    && x.UserId == userId,
-                cancellationToken);
-
-        var roleIds = access.Roles
-            .Select(x => x.Id)
-            .ToArray();
-
-        var overrides = await GetRoomOverridesAsync(
-            roomId,
-            roleIds,
-            cancellationToken);
+        var overrides = isOwner || roleIds.Length == 0
+            ? []
+            : await GetRoomOverridesAsync(roomId, roleIds, cancellationToken);
 
         return BuildRoomAccess(
             access,
+            room.Type,
             room.IsPublic,
-            isRoomMember,
+            room.IsRoomMember,
             overrides);
     }
 
@@ -203,7 +152,7 @@ public class CommunityAuthorizationService : ICommunityAuthorization
             .AsNoTracking()
             .Where(x => x.CommunityId == communityId
                 && roomIds.Contains(x.Id))
-            .Select(x => new { x.Id, x.IsPublic })
+            .Select(x => new { x.Id, x.IsPublic, x.Type })
             .ToListAsync(cancellationToken);
 
         var joinedRoomIds = await _dbContext.RoomMembers
@@ -245,6 +194,7 @@ public class CommunityAuthorizationService : ICommunityAuthorization
 
             result[room.Id] = BuildRoomAccess(
                 access,
+                room.Type,
                 room.IsPublic,
                 joinedRoomIds.Contains(room.Id),
                 overrides);
@@ -269,7 +219,7 @@ public class CommunityAuthorizationService : ICommunityAuthorization
             throw new NotFoundException("Room", roomId);
         }
 
-        if (!access.Permissions.Contains(permission))
+        if (!HasPermission(access.Permissions, permission))
         {
             throw new ForbiddenException(
                 "You do not have permission to perform this action.");
@@ -304,6 +254,7 @@ public class CommunityAuthorizationService : ICommunityAuthorization
 
     private static RoomAccess BuildRoomAccess(
         CommunityAccess communityAccess,
+        string roomType,
         bool isPublic,
         bool isRoomMember,
         IReadOnlyList<RoomPermissionOverride> overrides)
@@ -315,7 +266,9 @@ public class CommunityAuthorizationService : ICommunityAuthorization
             return new RoomAccess
             {
                 CanView = false,
-                IsRoomMember = false
+                IsRoomMember = false,
+                RoomType = roomType,
+                IsPublic = isPublic
             };
         }
 
@@ -326,6 +279,8 @@ public class CommunityAuthorizationService : ICommunityAuthorization
             {
                 CanView = true,
                 IsRoomMember = !isPublic && isRoomMember,
+                RoomType = roomType,
+                IsPublic = isPublic,
                 Permissions = CommunityPermissions.All
             };
         }
@@ -339,6 +294,14 @@ public class CommunityAuthorizationService : ICommunityAuthorization
         var permissions = new HashSet<string>(
             communityAccess.Permissions,
             StringComparer.Ordinal);
+
+        // Announcement rooms require an explicit room-level grant to publish.
+        // The community role's default MESSAGE_SEND permission still applies
+        // unchanged to regular text rooms.
+        if (roomType == RoomType.Announcement)
+        {
+            permissions.Remove(CommunityPermissions.MessageSend);
+        }
 
         // Chỉ áp dụng Override cho quyền hoạt động trong Room.
         // Deny luôn ưu tiên hơn Allow.
@@ -359,23 +322,134 @@ public class CommunityAuthorizationService : ICommunityAuthorization
         // Public Room:
         // Mọi thành viên Active của Community được truy cập.
         //
-        // Private Room:
-        // Người được cấp access grant hoặc người có quyền
-        // quản lý Room / quản lý quyền truy cập.
-        var canView = isPublic
-            || hasPrivateAccessGrant
-            || communityAccess.Permissions.Contains(
-                CommunityPermissions.RoomManage)
-            || communityAccess.Permissions.Contains(
-                CommunityPermissions.RoomMemberManage);
+        // Private Room visibility is independent of permission to manage it.
+        var canView = isPublic || hasPrivateAccessGrant;
 
         return new RoomAccess
         {
             CanView = canView,
             IsRoomMember = hasPrivateAccessGrant,
+            RoomType = roomType,
+            IsPublic = isPublic,
             Permissions = permissions.ToArray()
         };
     }
+
+    private async Task<List<RolePermissionRow>> GetRolePermissionRowsAsync(
+        Guid communityId,
+        Guid userId,
+        CancellationToken cancellationToken) =>
+        await (
+            from memberRole in _dbContext.CommunityMemberRoles.AsNoTracking()
+            where memberRole.CommunityId == communityId && memberRole.UserId == userId
+            join rolePermission in _dbContext.RolePermissions.AsNoTracking()
+                on memberRole.RoleId equals rolePermission.RoleId into permissionRows
+            from rolePermission in permissionRows.DefaultIfEmpty()
+            select new RolePermissionRow(
+                memberRole.RoleId,
+                memberRole.Role.Name,
+                rolePermission == null ? null : rolePermission.Permission.Code))
+        .ToListAsync(cancellationToken);
+
+    private static CommunityAccess BuildCommunityAccess(
+        CommunityAuthorizationSnapshot community,
+        Guid userId,
+        IReadOnlyCollection<RolePermissionRow> roleRows)
+    {
+        var roles = roleRows
+            .GroupBy(x => x.RoleId)
+            .Select(group => new CommunityRoleSummary { Id = group.Key, Name = group.First().RoleName })
+            .ToArray();
+        var isOwner = community.OwnerId == userId && !community.IsBanned;
+        var isActiveMember = !community.IsBanned && community.MembershipStatus == CommunityMemberStatus.Active;
+        var hasMembership = !community.IsBanned
+            && community.MembershipStatus is CommunityMemberStatus.Active or CommunityMemberStatus.Pending;
+
+        if (isOwner)
+        {
+            return new CommunityAccess
+            {
+                IsOwner = true,
+                HasMembership = true,
+                IsMember = true,
+                MembershipStatus = community.MembershipStatus ?? CommunityMemberStatus.Active,
+                Roles = roles,
+                Permissions = CommunityPermissions.All
+            };
+        }
+
+        if (!isActiveMember)
+        {
+            return new CommunityAccess
+            {
+                IsOwner = false,
+                IsBanned = community.IsBanned,
+                HasMembership = hasMembership,
+                IsMember = false,
+                MembershipStatus = community.MembershipStatus,
+                Roles = hasMembership ? roles : []
+            };
+        }
+
+        var permissions = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var code in roleRows.Select(x => x.PermissionCode).Where(x => x is not null).Distinct(StringComparer.Ordinal))
+        {
+            switch (code)
+            {
+                case CommunityPermissions.RoomAccessManage:
+                    permissions.Add(CommunityPermissions.RoomMemberManage);
+                    break;
+                case CommunityPermissions.RoomEdit:
+                    permissions.Add(CommunityPermissions.RoomEdit);
+                    break;
+                case CommunityPermissions.RoomDelete:
+                    permissions.Add(CommunityPermissions.RoomDelete);
+                    break;
+                case CommunityPermissions.RoomManage:
+                    permissions.Add(CommunityPermissions.RoomManage);
+                    break;
+                case CommunityPermissions.CommunityDelete:
+                    break;
+                default:
+                    permissions.Add(code!);
+                    break;
+            }
+        }
+
+        return new CommunityAccess
+        {
+            IsOwner = false,
+            IsBanned = false,
+            HasMembership = true,
+            IsMember = true,
+            MembershipStatus = community.MembershipStatus,
+            Roles = roles,
+            Permissions = permissions.ToArray()
+        };
+    }
+
+    private sealed record CommunityAuthorizationSnapshot(
+        Guid OwnerId,
+        string? MembershipStatus,
+        bool IsBanned);
+
+    private sealed record RoomAuthorizationSnapshot(
+        Guid CommunityId,
+        string Type,
+        bool IsPublic,
+        Guid OwnerId,
+        string? MembershipStatus,
+        bool IsBanned,
+        bool IsRoomMember)
+    {
+        public CommunityAuthorizationSnapshot ToCommunitySnapshot() =>
+            new(OwnerId, MembershipStatus, IsBanned);
+    }
+
+    private sealed record RolePermissionRow(
+        Guid RoleId,
+        string RoleName,
+        string? PermissionCode);
 
     private sealed class OverrideRow
     {

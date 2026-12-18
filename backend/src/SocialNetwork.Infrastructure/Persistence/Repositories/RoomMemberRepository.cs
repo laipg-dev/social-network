@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using SocialNetwork.Application.Common.Exceptions;
 using SocialNetwork.Application.Common.Realtime;
+using SocialNetwork.Application.Content.Communities;
 using SocialNetwork.Domain.Communities.Enums;
 using SocialNetwork.Application.Content.Communities.Interfaces;
 using SocialNetwork.Domain.Communities.Entities;
@@ -56,7 +57,7 @@ public class RoomMemberRepository : IRoomMemberRepository
         var communityId = await _dbContext.Rooms.Where(x => x.Id == member.RoomId).Select(x => x.CommunityId).SingleAsync(cancellationToken);
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
         await CommunityTransactionLock.AcquireAsync(_dbContext, communityId, cancellationToken);
-        await _authorization.RequireCommunityPermissionAsync(communityId, actorUserId, CommunityPermissions.RoomMemberManage, cancellationToken);
+        await RequireAccessManagementPermissionAsync(communityId, actorUserId, cancellationToken);
         var room = await _dbContext.Rooms.SingleAsync(x => x.Id == member.RoomId && x.CommunityId == communityId, cancellationToken);
         if (room.IsPublic)
             throw new BusinessRuleException("Public rooms do not require access grants.");
@@ -84,7 +85,7 @@ public class RoomMemberRepository : IRoomMemberRepository
         var communityId = await _dbContext.Rooms.Where(x => x.Id == member.RoomId).Select(x => x.CommunityId).SingleAsync(cancellationToken);
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
         await CommunityTransactionLock.AcquireAsync(_dbContext, communityId, cancellationToken);
-        await _authorization.RequireCommunityPermissionAsync(communityId, actorUserId, CommunityPermissions.RoomMemberManage, cancellationToken);
+        await RequireAccessManagementPermissionAsync(communityId, actorUserId, cancellationToken);
         var recipients = (await AuthorizedRoomRecipientsAsync(member.RoomId, communityId, cancellationToken)).Where(x => x != member.UserId).ToArray();
         _dbContext.RoomMembers.Remove(member);
         await _dbContext.SaveChangesAsync(cancellationToken);
@@ -99,13 +100,31 @@ public class RoomMemberRepository : IRoomMemberRepository
         var members = _dbContext.CommunityMembers.Where(x => x.CommunityId == communityId && x.Status == CommunityMemberStatus.Active
             && !_dbContext.CommunityBans.Any(b => b.CommunityId == communityId && b.UserId == x.UserId && b.RevokedAt == null && (b.ExpiresAt == null || b.ExpiresAt > DateTime.UtcNow)));
         if (!room.IsPublic) members = members.Where(x => _dbContext.RoomMembers.Any(m => m.RoomId == roomId && m.UserId == x.UserId)
-            || _dbContext.Communities.Any(c => c.Id == communityId && c.OwnerId == x.UserId)
-            || _dbContext.CommunityMemberRoles.Where(r => r.CommunityId == communityId && r.UserId == x.UserId).SelectMany(r => r.Role.Permissions)
-                .Any(p => p.Permission.Code == "ROOM_MANAGE" || p.Permission.Code == "ROOM_MEMBER_MANAGE"));
+            || _dbContext.Communities.Any(c => c.Id == communityId && c.OwnerId == x.UserId));
         var result = await members.Select(x => x.UserId).ToListAsync(ct);
         var owner = await _dbContext.Communities.Where(x => x.Id == communityId).Select(x => x.OwnerId).SingleOrDefaultAsync(ct);
         if (owner != Guid.Empty && !await _dbContext.CommunityBans.AnyAsync(x => x.CommunityId == communityId && x.UserId == owner && x.RevokedAt == null && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), ct)) result.Add(owner);
         return result.Distinct().ToArray();
+    }
+
+    private async Task RequireAccessManagementPermissionAsync(
+        Guid communityId,
+        Guid actorUserId,
+        CancellationToken cancellationToken)
+    {
+        var access = await _authorization.GetAccessAsync(
+            communityId,
+            actorUserId,
+            cancellationToken);
+
+        if (!access.IsMember
+            || (!access.IsOwner
+                && !CommunityPermissionRules.CanManagePrivateRoomAccess(
+                    access.Permissions)))
+        {
+            throw new ForbiddenException(
+                "You do not have permission to manage private room access.");
+        }
     }
 
     private static RealtimeDelivery MemberEvent(string type, Guid communityId, Guid roomId, Guid userId, IReadOnlyCollection<Guid> recipients) =>

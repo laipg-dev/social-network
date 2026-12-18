@@ -10,25 +10,19 @@ public static class CommunityRoleDefaults
     public const string Moderator = "Moderator";
     public const string Member = "Member";
 
-    private sealed record RoleDefinition(
-        int Position,
-        IReadOnlyList<string> Permissions);
+    private sealed record RoleDefinition(IReadOnlyList<string> Permissions);
 
     private static readonly IReadOnlyDictionary<string, RoleDefinition> Definitions =
         new Dictionary<string, RoleDefinition>(StringComparer.Ordinal)
         {
-            [Owner] = new(
-                100,
-                CommunityPermissions.All),
+            [Owner] = new(CommunityPermissions.All),
 
             [Admin] = new(
-                80,
                 CommunityPermissions.All
                     .Where(code => code != CommunityPermissions.CommunityDelete)
                     .ToArray()),
 
             [Moderator] = new(
-                50,
                 [
                     CommunityPermissions.CommunityMemberView,
                     CommunityPermissions.CommunityMemberManage,
@@ -42,7 +36,6 @@ public static class CommunityRoleDefaults
                 ]),
 
             [Member] = new(
-                0,
                 [
                     CommunityPermissions.CommunityMemberView,
                     CommunityPermissions.CommunityRoleView,
@@ -53,13 +46,6 @@ public static class CommunityRoleDefaults
 
     public static IReadOnlyList<string> RoleNames =>
         Definitions.Keys.ToArray();
-
-    public static int GetDefaultPosition(string roleName)
-    {
-        return Definitions.TryGetValue(roleName, out var definition)
-            ? definition.Position
-            : 0;
-    }
 
     public static IReadOnlyList<string> GetDefaultPermissionCodes(
         string roleName)
@@ -93,7 +79,6 @@ public static class CommunityRoleDefaults
             Id = Guid.NewGuid(),
             CommunityId = communityId,
             Name = roleName,
-            Position = definition.Position,
             IsDefault = string.Equals(
                 roleName,
                 Member,

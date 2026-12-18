@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using SocialNetwork.Api.Realtime;
 using SocialNetwork.Api.Controllers;
+using SocialNetwork.Api.Services.Calls;
 using SocialNetwork.Application.Common.Interfaces;
 using SocialNetwork.Domain.Communities.Entities;
 using SocialNetwork.Domain.Communities.Enums;
@@ -179,6 +180,24 @@ public sealed class VoiceSessionCoordinatorPostgreSqlTests
     }
 
     [VoiceSessionsPostgreSqlFact]
+    public async Task LateMuteForReleasedSessionIsIdempotentAfterLiveKitVerification()
+    {
+        await using var fixture = await Fixture.CreateAsync(Connection!);
+        var userId = Guid.NewGuid();
+        var session = new VoiceSession
+        {
+            UserId = userId, DeviceInstanceId = "device-late-mute", SessionType = "COMMUNITY", ResourceId = Guid.NewGuid(),
+            LiveKitRoomName = "room-late-mute", ParticipantIdentity = $"participant-{userId:N}", Status = "RELEASED",
+            Version = 4, LeaseExpiresAt = DateTime.UtcNow, LastHeartbeatAt = DateTime.UtcNow,
+        };
+        await using (var setup = fixture.Context()) { setup.VoiceSessions.Add(session); await setup.SaveChangesAsync(); }
+
+        await using var db = fixture.Context();
+        var response = await Microphone(db, userId, session.Id, 3, "device-late-mute", enabled: false);
+        Assert.IsType<OkObjectResult>(response);
+    }
+
+    [VoiceSessionsPostgreSqlFact]
     public async Task ConcurrentMicrophoneTransitionsForOneSessionUseTheCurrentVersion()
     {
         await using var fixture = await Fixture.CreateAsync(Connection!);
@@ -242,7 +261,8 @@ public sealed class VoiceSessionCoordinatorPostgreSqlTests
 
     private static async Task<IActionResult> Release(AppDbContext db, Guid userId, Guid sessionId, long version, RecordingLiveKit liveKit, string deviceId = "device-release")
     {
-        var controller = new VoiceSessionsController(db, new TestCurrentUser(userId), liveKit, null!);
+        var service = new VoiceSessionService(db, liveKit, null!);
+        var controller = new VoiceSessionsController(service, new TestCurrentUser(userId));
         var context = new DefaultHttpContext();
         context.Request.Headers["X-Voice-Device-Id"] = deviceId;
         controller.ControllerContext = new ControllerContext { HttpContext = context };
@@ -250,13 +270,14 @@ public sealed class VoiceSessionCoordinatorPostgreSqlTests
     }
 
     private static async Task<IActionResult> Microphone(AppDbContext db, Guid userId, Guid sessionId, long version,
-        string deviceId = "device-version", RecordingLiveKit? liveKit = null, bool reserveOnly = false)
+        string deviceId = "device-version", RecordingLiveKit? liveKit = null, bool reserveOnly = false, bool enabled = true)
     {
-        var controller = new VoiceSessionsController(db, new TestCurrentUser(userId), liveKit ?? new RecordingLiveKit(), null!);
+        var service = new VoiceSessionService(db, liveKit ?? new RecordingLiveKit(), null!);
+        var controller = new VoiceSessionsController(service, new TestCurrentUser(userId));
         var context = new DefaultHttpContext();
         context.Request.Headers["X-Voice-Device-Id"] = deviceId;
         controller.ControllerContext = new ControllerContext { HttpContext = context };
-        return await controller.Microphone(sessionId, new VoiceSessionsController.TransitionRequest(true, version, ReserveOnly: reserveOnly), CancellationToken.None);
+        return await controller.Microphone(sessionId, new VoiceSessionsController.TransitionRequest(enabled, version, ReserveOnly: reserveOnly), CancellationToken.None);
     }
 
     private sealed class Fixture(string connection) : IAsyncDisposable
@@ -323,6 +344,7 @@ public sealed class VoiceSessionCoordinatorPostgreSqlTests
             return true;
         }
         public Task<bool> SetParticipantAudioMutedAndVerifyAsync(Guid userId, string roomName, string participantIdentity, bool muted, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> RemoveParticipantAndVerifyAsync(Guid userId, string roomName, string participantIdentity, CancellationToken ct) => Task.FromResult(true);
         public Task<object> CreateOrGetParticipantAccessAsync(string roomName, Guid userId, string participantIdentity, Guid? callId, CancellationToken ct)
         {
             Interlocked.Increment(ref tokenCount);

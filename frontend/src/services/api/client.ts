@@ -11,7 +11,7 @@ function getApiBaseUrl(): string {
   return 'http://localhost:5201'
 }
 
-export type AccessTokenProvider = () => string | null | undefined
+export type AccessTokenProvider = () => string | null | undefined | Promise<string | null | undefined>
 export type UnauthorizedRecovery = (url: string) => Promise<boolean>
 let accessTokenProvider: AccessTokenProvider = () => undefined
 let unauthorizedRecovery: UnauthorizedRecovery = async () => false
@@ -32,9 +32,16 @@ export const apiClient = axios.create({
   timeout: 30_000,
 })
 
-apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
-  const token = accessTokenProvider()
+apiClient.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
+  // Refresh requests must not ask the provider for a token: the provider may be
+  // waiting for this same refresh operation to finish.
+  if (config.headers.get('x-skip-auth') === 'true') {
+    config.headers.delete('Authorization')
+    return config
+  }
+  const token = await accessTokenProvider()
   if (token) config.headers.Authorization = `Bearer ${token}`
+  else config.headers.delete('Authorization')
   return config
 })
 
@@ -45,8 +52,9 @@ apiClient.interceptors.response.use((response) => response, async (error: unknow
       const recovered = await unauthorizedRecovery(config.url ?? '')
       if (recovered) {
         config.headers['x-auth-retried'] = 'true'
-        const token = accessTokenProvider()
+        const token = await accessTokenProvider()
         if (token) config.headers.Authorization = `Bearer ${token}`
+        else config.headers.delete('Authorization')
         return apiClient.request(config)
       }
     }

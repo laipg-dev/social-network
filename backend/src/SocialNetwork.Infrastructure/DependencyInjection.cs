@@ -27,9 +27,14 @@ public static class DependencyInjection
             ?? throw new InvalidOperationException(
                 "Connection string 'DefaultConnection' not found.");
 
-        services.AddDbContext<AppDbContext>(options =>
+        services.AddSingleton<RoomMessageDbCommandInterceptor>();
+        services.AddSingleton<RoomMessageDbConnectionInterceptor>();
+        services.AddDbContext<AppDbContext>((serviceProvider, options) =>
         {
             options.UseNpgsql(connectionString);
+            options.AddInterceptors(
+                serviceProvider.GetRequiredService<RoomMessageDbCommandInterceptor>(),
+                serviceProvider.GetRequiredService<RoomMessageDbConnectionInterceptor>());
         });
     
         services.AddSingleton<IJwtTokenGenerator, JwtTokenGenerator>();

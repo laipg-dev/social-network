@@ -36,13 +36,11 @@ public class CommunityRepository : ICommunityRepository
         IQueryable<Community> query = _dbContext.Communities
             .AsNoTracking();
 
-        // Chỉ trả cộng đồng ACTIVE công khai hoặc cộng đồng mà user hiện tại
-        // là thành viên. Community CLOSED bị ẩn khỏi danh sách khám phá.
+        // Community CLOSED bị ẩn khỏi danh sách khám phá; PRIVATE vẫn được
+        // tìm thấy nhưng chỉ trả thông tin giới thiệu công khai ở API này.
         query = query.Where(x =>
             x.Status == CommunityStatus.Active
-            && (currentUserId == Guid.Empty || !_dbContext.CommunityBans.Any(b => b.CommunityId == x.Id && b.UserId == currentUserId && b.RevokedAt == null && (b.ExpiresAt == null || b.ExpiresAt > DateTime.UtcNow)))
-            && (x.IsPublic
-                || x.Members.Any(member => member.UserId == currentUserId && (member.Status == CommunityMemberStatus.Active || member.Status == CommunityMemberStatus.Pending))));
+            && (currentUserId == Guid.Empty || !_dbContext.CommunityBans.Any(b => b.CommunityId == x.Id && b.UserId == currentUserId && b.RevokedAt == null && (b.ExpiresAt == null || b.ExpiresAt > DateTime.UtcNow))));
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -54,7 +52,8 @@ public class CommunityRepository : ICommunityRepository
 
         query = query
             .Include(x => x.Owner)
-            .ThenInclude(x => x.Profile);
+            .ThenInclude(x => x.Profile)
+            .Include(x => x.Members.Where(member => member.UserId == currentUserId));
 
         var totalCount = await query.CountAsync(cancellationToken);
 

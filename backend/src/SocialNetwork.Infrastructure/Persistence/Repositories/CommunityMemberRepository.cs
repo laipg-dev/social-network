@@ -351,7 +351,7 @@ public class CommunityMemberRepository : ICommunityMemberRepository
     {
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
         await CommunityTransactionLock.AcquireAsync(_dbContext, communityId, cancellationToken);
-        var actorAccess = await _authorization.RequireCommunityPermissionAsync(communityId, actorUserId,
+        await _authorization.RequireCommunityPermissionAsync(communityId, actorUserId,
             CommunityPermissions.CommunityRoleManage, cancellationToken);
 
         // The service may have loaded this Membership and its role links before waiting
@@ -365,7 +365,6 @@ public class CommunityMemberRepository : ICommunityMemberRepository
             tracked.State = EntityState.Detached;
 
         var member = await _dbContext.CommunityMembers
-            .Include(x => x.Roles).ThenInclude(x => x.Role)
             .SingleOrDefaultAsync(
             x => x.CommunityId == communityId && x.UserId == userId, cancellationToken)
             ?? throw new SocialNetwork.Application.Common.Exceptions.NotFoundException("Membership", userId);
@@ -383,12 +382,6 @@ public class CommunityMemberRepository : ICommunityMemberRepository
             throw new SocialNetwork.Application.Common.Exceptions.NotFoundException("Community role", distinctRoleIds.First(id => roles.All(r => r.Id != id)));
         if (roles.Any(x => x.Name == CommunityRoleDefaults.Owner))
             throw new BusinessRuleException("The Owner role cannot be assigned. Transfer ownership instead.");
-        foreach (var role in roles)
-            RolePositionRules.EnsureCanManagePosition(actorAccess, role.Position);
-        foreach (var link in member.Roles)
-            if (link.Role is not null)
-                RolePositionRules.EnsureCanManagePosition(actorAccess, link.Role.Position);
-
         await _dbContext.CommunityMemberRoles
             .Where(x => x.CommunityId == communityId && x.UserId == userId)
             .ExecuteDeleteAsync(cancellationToken);

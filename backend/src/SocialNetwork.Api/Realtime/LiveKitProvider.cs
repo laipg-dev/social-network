@@ -13,6 +13,7 @@ public sealed class LiveKitProvider(IConfiguration config, IHttpClientFactory cl
     {
         var identity = userId.ToString();
         var rooms = await TwirpAsync("livekit.RoomService/ListRooms", new { }, new { roomList = true }, ct);
+        var roomsToVerify = new HashSet<string>(StringComparer.Ordinal);
         foreach (var room in rooms.RootElement.GetProperty("rooms").EnumerateArray())
         {
             var roomName = room.GetProperty("name").GetString();
@@ -21,6 +22,7 @@ public sealed class LiveKitProvider(IConfiguration config, IHttpClientFactory cl
             foreach (var participant in participants.RootElement.GetProperty("participants").EnumerateArray())
             {
                 if (!IsUserIdentity(participant, identity, userId)) continue;
+                roomsToVerify.Add(roomName);
                 if (!participant.TryGetProperty("tracks", out var tracks) || tracks.ValueKind != JsonValueKind.Array) return false;
                 foreach (var track in tracks.EnumerateArray())
                 {
@@ -38,11 +40,8 @@ public sealed class LiveKitProvider(IConfiguration config, IHttpClientFactory cl
         }
 
         // A successful request is not proof. Re-read LiveKit's participant state and fail closed.
-        var verifyRooms = await TwirpAsync("livekit.RoomService/ListRooms", new { }, new { roomList = true }, ct);
-        foreach (var room in verifyRooms.RootElement.GetProperty("rooms").EnumerateArray())
+        foreach (var roomName in roomsToVerify)
         {
-            var roomName = room.GetProperty("name").GetString();
-            if (string.IsNullOrWhiteSpace(roomName)) continue;
             var participants = await TwirpAsync("livekit.RoomService/ListParticipants", new { room = roomName }, new { roomAdmin = true, room = roomName }, ct);
             foreach (var participant in participants.RootElement.GetProperty("participants").EnumerateArray())
             {
@@ -89,6 +88,7 @@ public sealed class LiveKitProvider(IConfiguration config, IHttpClientFactory cl
         async Task<JsonDocument> Participants() => await TwirpAsync("livekit.RoomService/ListParticipants", new { room = roomName }, new { roomAdmin = true, room = roomName }, ct);
         using var before = await Participants();
         var found = false;
+        var changed = false;
         foreach (var participant in before.RootElement.GetProperty("participants").EnumerateArray())
         {
             var identity = participant.TryGetProperty("identity", out var id) ? id.GetString() : null;
@@ -103,12 +103,16 @@ public sealed class LiveKitProvider(IConfiguration config, IHttpClientFactory cl
                 if (!string.Equals(source, "MICROPHONE", StringComparison.OrdinalIgnoreCase) && !string.Equals(kind, "AUDIO", StringComparison.OrdinalIgnoreCase)) continue;
                 if (!track.TryGetProperty("sid", out var sid) || string.IsNullOrWhiteSpace(sid.GetString())) return false;
                 if (!track.TryGetProperty("muted", out var muted) || (muted.ValueKind == JsonValueKind.True) != mutedState)
+                {
                     await TwirpAsync("livekit.RoomService/MutePublishedTrack", new { room = roomName, identity = participantIdentity, track_sid = sid.GetString(), muted = mutedState }, new { roomAdmin = true, room = roomName }, ct);
+                    changed = true;
+                }
             }
         }
         // A participant that has already left cannot publish audio. Treat this as
         // verified safe cleanup so disconnect/release ordering does not strand a lease.
         if (!found) return true;
+        if (!changed) return true;
         using var after = await Participants();
         foreach (var participant in after.RootElement.GetProperty("participants").EnumerateArray())
         {
@@ -125,6 +129,55 @@ public sealed class LiveKitProvider(IConfiguration config, IHttpClientFactory cl
             return true;
         }
         return true;
+    }
+
+    public async Task<bool> RemoveParticipantAndVerifyAsync(
+        Guid userId,
+        string roomName,
+        string participantIdentity,
+        CancellationToken ct)
+    {
+        async Task<JsonDocument> Participants() => await TwirpAsync(
+            "livekit.RoomService/ListParticipants",
+            new { room = roomName },
+            new { roomAdmin = true, room = roomName },
+            ct);
+
+        using var before = await Participants();
+        var participant = before.RootElement.GetProperty("participants")
+            .EnumerateArray()
+            .FirstOrDefault(item => string.Equals(
+                item.TryGetProperty("identity", out var identity)
+                    ? identity.GetString()
+                    : null,
+                participantIdentity,
+                StringComparison.Ordinal));
+
+        if (participant.ValueKind == JsonValueKind.Undefined)
+        {
+            return true;
+        }
+
+        if (!IsUserIdentity(participant, userId.ToString(), userId))
+        {
+            return false;
+        }
+
+        await TwirpAsync(
+            "livekit.RoomService/RemoveParticipant",
+            new { room = roomName, identity = participantIdentity },
+            new { roomAdmin = true, room = roomName },
+            ct);
+
+        using var after = await Participants();
+        return !after.RootElement.GetProperty("participants")
+            .EnumerateArray()
+            .Any(item => string.Equals(
+                item.TryGetProperty("identity", out var identity)
+                    ? identity.GetString()
+                    : null,
+                participantIdentity,
+                StringComparison.Ordinal));
     }
 
     private static bool IsUserIdentity(JsonElement participant, string identity, Guid userId)

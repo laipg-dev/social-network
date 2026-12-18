@@ -6,8 +6,6 @@ public class CommunityRoleResponse
 
     public string Name { get; set; } = string.Empty;
 
-    public int Position { get; set; }
-
     public bool IsDefault { get; set; }
 
     public int MemberCount { get; set; }

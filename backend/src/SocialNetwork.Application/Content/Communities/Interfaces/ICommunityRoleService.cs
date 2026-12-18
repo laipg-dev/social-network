@@ -42,12 +42,6 @@ public interface ICommunityRoleService
         Guid roleId,
         CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<CommunityRoleResponse>> ReorderAsync(
-        Guid currentUserId,
-        Guid communityId,
-        ReorderCommunityRolesRequest request,
-        CancellationToken cancellationToken = default);
-
     Task<IReadOnlyList<PermissionResponse>> GetPermissionsAsync(
         Guid currentUserId,
         Guid communityId,

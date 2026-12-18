@@ -6,8 +6,7 @@ namespace SocialNetwork.Infrastructure.Persistence.Seed.Communities;
 
 // Đồng bộ role mặc định cho mọi community:
 // - tạo role còn thiếu (Owner/Admin/Moderator/Member)
-// - cập nhật position chuẩn
-// - bổ sung permission còn thiếu theo mapping mặc định
+// - gán permission mặc định cho role mới mà không sửa quyền của role hiện có
 // - đảm bảo owner có membership + role Owner
 // Idempotent: chạy nhiều lần không tạo duplicate.
 public static class CommunityRoleBackfill
@@ -48,14 +47,15 @@ public static class CommunityRoleBackfill
 
             foreach (var roleName in CommunityRoleDefaults.RoleNames)
             {
+                var isNewRole = false;
                 if (!rolesByName.TryGetValue(roleName, out var role))
                 {
+                    isNewRole = true;
                     role = new CommunityRole
                     {
                         Id = Guid.NewGuid(),
                         CommunityId = community.Id,
                         Name = roleName,
-                        Position = CommunityRoleDefaults.GetDefaultPosition(roleName),
                         IsDefault = roleName == CommunityRoleDefaults.Member
                     };
 
@@ -64,12 +64,16 @@ public static class CommunityRoleBackfill
                 }
                 else
                 {
-                    role.Position = CommunityRoleDefaults.GetDefaultPosition(roleName);
                     role.IsDefault = roleName == CommunityRoleDefaults.Member;
                 }
 
                 foreach (var code in CommunityRoleDefaults.GetDefaultPermissionCodes(roleName))
                 {
+                    if (!isNewRole)
+                    {
+                        continue;
+                    }
+
                     if (!permissionIds.TryGetValue(code, out var permissionId))
                     {
                         throw new InvalidOperationException(

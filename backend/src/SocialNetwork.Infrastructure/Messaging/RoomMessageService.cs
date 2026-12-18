@@ -1,9 +1,13 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using SocialNetwork.Application.Common.Exceptions;
 using SocialNetwork.Application.Common.Realtime;
 using SocialNetwork.Application.Common.Storage;
+using SocialNetwork.Application.Content.Communities;
+using SocialNetwork.Application.Content.Communities.Authorization;
 using SocialNetwork.Application.Content.Communities.Interfaces;
 using SocialNetwork.Application.Content.Messaging.RoomMessages;
 using SocialNetwork.Domain.Communities.Enums;
@@ -14,28 +18,39 @@ using SocialNetwork.Application.Notifications;
 
 namespace SocialNetwork.Infrastructure.Messaging;
 
-public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization auth, IRealtimeEventPublisher realtime, IStorageService storage, INotificationService? notifications = null) : IRoomMessageService
+public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization auth, IRealtimeEventPublisher realtime, IStorageService storage, INotificationService? notifications = null, ILogger<RoomMessageService>? logger = null) : IRoomMessageService
 {
     private const int MaxImageBytes = 10 * 1024 * 1024;
     private static readonly Regex MentionPattern = new("(?<![A-Za-z0-9_])@([A-Za-z0-9_]{2,32})", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     public async Task<RoomMessageItem> CreateAsync(Guid userId, Guid roomId, CreateRoomMessageRequest request, IReadOnlyList<RoomMessageImage>? images, CancellationToken ct)
     {
-        var access = await auth.RequireRoomPermissionAsync(roomId, userId, CommunityPermissions.MessageSend, ct);
-        var content = request.Content?.Trim();
-        images ??= [];
-        if (string.IsNullOrEmpty(content) && images.Count == 0) throw new ValidationException(new Dictionary<string, string[]> { ["content"] = ["A message must contain text or at least one image."] });
-        if (content?.Length > 5000) throw new ValidationException(new Dictionary<string, string[]> { ["content"] = ["Message content cannot exceed 5000 characters."] });
-        if (images.Count > 5) throw new ValidationException(new Dictionary<string, string[]> { ["images"] = ["A message can contain at most five images."] });
-        RoomMessage? parent = null;
-        if (request.ReplyToMessageId is Guid requestedParentId)
-        {
-            parent = await VisibleMessages().SingleOrDefaultAsync(x => x.Id == requestedParentId, ct) ?? throw new NotFoundException("Message", requestedParentId);
-            if (parent.RoomId != roomId || parent.ReplyToMessageId != null) throw new BusinessRuleException("Replies must reference a visible top-level message in the same room.");
-            if (await IsBlockedPairAsync(userId, parent.SenderId, ct)) throw new ForbiddenException("You cannot reply directly to this member.");
-        }
+        using var timing = new OperationTiming(logger, "Message.Create", roomId);
         var uploaded = new List<(string Key, string Type, string Name, long Size)>();
         try
         {
+            timing.Start("Authorization.Initial");
+            var access = await RequireCanCreateMessageAsync(roomId, userId, ct);
+            timing.Stop();
+
+            timing.Start("Validation");
+            var content = request.Content?.Trim();
+            images ??= [];
+            if (string.IsNullOrEmpty(content) && images.Count == 0) throw new ValidationException(new Dictionary<string, string[]> { ["content"] = ["A message must contain text or at least one image."] });
+            if (content?.Length > 5000) throw new ValidationException(new Dictionary<string, string[]> { ["content"] = ["Message content cannot exceed 5000 characters."] });
+            if (images.Count > 5) throw new ValidationException(new Dictionary<string, string[]> { ["images"] = ["A message can contain at most five images."] });
+            timing.Stop();
+
+            RoomMessage? parent = null;
+            if (request.ReplyToMessageId is Guid requestedParentId)
+            {
+                timing.Start("Database.ReplyPreflight");
+                parent = await VisibleMessages().SingleOrDefaultAsync(x => x.Id == requestedParentId, ct) ?? throw new NotFoundException("Message", requestedParentId);
+                if (parent.RoomId != roomId || parent.ReplyToMessageId != null) throw new BusinessRuleException("Replies must reference a visible top-level message in the same room.");
+                if (await IsBlockedPairAsync(userId, parent.SenderId, ct)) throw new ForbiddenException("You cannot reply directly to this member.");
+                timing.Stop();
+            }
+
+            timing.Start("Storage.AttachmentUpload");
             foreach (var image in images)
             {
                 using var buffer = new MemoryStream();
@@ -52,47 +67,129 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
                 var stored = await storage.UploadAsync(new FileUploadRequest(buffer, safeName, detected, bytes.LongLength), "room-message", ct);
                 uploaded.Add((stored.StorageKey, detected, safeName.Length > 255 ? safeName[..255] : safeName, bytes.LongLength));
             }
+            timing.Stop();
+
             var message = new RoomMessage { RoomId = roomId, SenderId = userId, Content = content, ReplyToMessageId = parent?.Id };
+            timing.SetMessageId(message.Id);
             foreach (var file in uploaded) message.Attachments.Add(new RoomMessageAttachment { StorageKey = file.Key, FileType = file.Type, FileName = file.Name, FileSize = file.Size });
-            await using var tx = await db.Database.BeginTransactionAsync(ct);
-            var communityId = await db.Rooms.AsNoTracking().Where(x => x.Id == roomId)
-                .Select(x => (Guid?)x.CommunityId).SingleOrDefaultAsync(ct) ?? throw new NotFoundException("Room", roomId);
-            await CommunityTransactionLock.AcquireAsync(db, communityId, ct);
+            timing.Start("Database.TransactionBegin");
+            await using var tx = db.Database.IsRelational()
+                ? await db.Database.BeginTransactionAsync(ct)
+                : null;
+
+            timing.Stop();
+            Guid communityId;
+            if (db.Database.IsRelational())
+            {
+                timing.Start("Lock.Wait");
+                var lockedCommunityId = await CommunityTransactionLock.AcquireForRoomAsync(db, roomId, ct);
+                communityId = lockedCommunityId ?? throw new NotFoundException("Room", roomId);
+                timing.Stop();
+            }
+            else
+            {
+                timing.Start("Database.RoomCommunityLookup");
+                communityId = await db.Rooms.AsNoTracking().Where(x => x.Id == roomId)
+                    .Select(x => (Guid?)x.CommunityId).SingleOrDefaultAsync(ct)
+                    ?? throw new NotFoundException("Room", roomId);
+                timing.Stop();
+            }
             // The initial check above is only an early rejection. Authorization must be current
             // after the same lock used by Ban, while its transaction remains open.
-            access = await auth.RequireRoomPermissionAsync(roomId, userId, CommunityPermissions.MessageSend, ct);
+            timing.Start("Authorization.Revalidate");
+            access = await RequireCanCreateMessageAsync(roomId, userId, ct);
+            timing.Stop();
             if (request.ReplyToMessageId is Guid parentId)
             {
+                timing.Start("Database.ReplyRevalidation");
                 parent = await VisibleMessages().SingleOrDefaultAsync(x => x.Id == parentId, ct) ?? throw new NotFoundException("Message", parentId);
                 if (parent.RoomId != roomId || parent.ReplyToMessageId != null) throw new BusinessRuleException("Replies must reference a visible top-level message in the same room.");
                 if (await IsBlockedPairAsync(userId, parent.SenderId, ct)) throw new ForbiddenException("You cannot reply directly to this member.");
+                timing.Stop();
             }
-            db.RoomMessages.Add(message); await db.SaveChangesAsync(ct);
-            var recipients = await RecipientsAsync(roomId, access.CanView, ct);
-            await realtime.EnqueueDurableAsync(Delivery("MessageCreated", roomId, message.Id, userId, content, recipients), ct);
-            await CreateNotificationsAsync(message, parent, content, ct);
-            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
-            return await MapAsync(message, ct);
+
+            db.RoomMessages.Add(message);
+
+            timing.Start("Database.RecipientLookup");
+            var recipients = await RecipientsAsync(roomId, communityId, access.IsPublic, ct);
+            timing.Stop();
+
+            timing.Start("Realtime.OutboxEnqueue");
+            await realtime.EnqueueDurableAsync(MessageCreatedDelivery(message, parent?.Content, recipients), ct);
+            timing.Stop();
+
+            timing.Start("SideEffects.Notifications");
+            await CreateNotificationsAsync(message, communityId, parent, content, ct);
+            timing.Stop();
+
+            timing.Start("Database.SavePendingChanges");
+            await db.SaveChangesAsync(ct);
+            timing.Stop();
+
+            timing.Start("Database.Commit");
+            if (tx is not null) await tx.CommitAsync(ct);
+            timing.Stop();
+
+            timing.Complete();
+            return new RoomMessageItem(message.Id, message.RoomId, message.SenderId, message.Content, message.ReplyToMessageId,
+                message.CreatedAt, message.UpdatedAt, new Dictionary<string, int>(),
+                message.Attachments.Select(attachment => attachment.Id).ToArray(), ReplyToContent: parent?.Content);
         }
         catch
         {
+            timing.Start("Storage.Compensation");
             foreach (var file in uploaded) { try { await storage.DeleteAsync(file.Key, CancellationToken.None); } catch { /* cleanup is best effort; storage operation already failed */ } }
             throw;
         }
     }
 
+    private async Task<RoomAccess> RequireCanCreateMessageAsync(Guid roomId, Guid userId, CancellationToken ct)
+    {
+        var access = await auth.GetRoomAccessAsync(roomId, userId, ct);
+        var roomType = access.RoomType;
+        if (roomType is null)
+        {
+            roomType = await db.Rooms.AsNoTracking()
+                .Where(x => x.Id == roomId)
+                .Select(x => x.Type)
+                .SingleOrDefaultAsync(ct)
+                ?? throw new NotFoundException("Room", roomId);
+        }
+        if (!access.CanView) throw new NotFoundException("Room", roomId);
+
+        if (roomType == RoomType.Voice)
+            throw new ForbiddenException("Room messages are not available in voice rooms.");
+
+        if (roomType == RoomType.Announcement
+            && !access.Permissions.Contains(CommunityPermissions.MessageSend, StringComparer.Ordinal))
+            throw new ForbiddenException("You do not have permission to publish announcements in this room.");
+
+        if (roomType != RoomType.Text && roomType != RoomType.Announcement)
+            throw new BusinessRuleException("This room type does not support messages.");
+
+        return access;
+    }
+
     public async Task<RoomMessagePage> HistoryAsync(Guid userId, Guid roomId, DateTime? beforeCreatedAt, Guid? beforeId, int limit, CancellationToken ct)
     {
+        using var timing = new OperationTiming(logger, "Message.History", roomId);
+        timing.Start("Authorization");
         if (!(await auth.GetRoomAccessAsync(roomId, userId, ct)).CanView) throw new NotFoundException("Room", roomId);
+        timing.Stop();
         limit = Math.Clamp(limit, 1, 100);
         var query = VisibleMessages().Where(x => x.RoomId == roomId);
         if (beforeCreatedAt.HasValue && beforeId.HasValue)
             query = query.Where(x => x.CreatedAt < beforeCreatedAt.Value || (x.CreatedAt == beforeCreatedAt.Value && x.Id.CompareTo(beforeId.Value) < 0));
+        timing.Start("Database.MessagePageQuery");
         var rows = await query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id).Take(limit + 1).ToListAsync(ct);
+        timing.Stop();
         var hasMore = rows.Count > limit;
         if (hasMore) rows.RemoveAt(rows.Count - 1);
-        var mapped = await MapManyAsync(rows, ct);
+        timing.Start("Database.MessageMapping");
+        var mapped = await MapManyAsync(rows, userId, ct);
+        timing.Stop();
         var cursor = hasMore && rows.Count > 0 ? Convert.ToBase64String(Encoding.UTF8.GetBytes($"{rows[^1].CreatedAt:O}|{rows[^1].Id}")) : null;
+        timing.Complete();
         return new(mapped, cursor);
     }
 
@@ -101,7 +198,7 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
         if (!(await auth.GetRoomAccessAsync(roomId, userId, ct)).CanView) throw new NotFoundException("Message", messageId);
         var message = await VisibleMessages().SingleOrDefaultAsync(x => x.RoomId == roomId && x.Id == messageId, ct)
             ?? throw new NotFoundException("Message", messageId);
-        return await MapAsync(message, ct);
+        return await MapAsync(message, userId, ct);
     }
 
     public async Task<RoomMessageItem> EditAsync(Guid userId, Guid messageId, UpdateRoomMessageRequest request, CancellationToken ct)
@@ -122,11 +219,11 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
         if (message.SenderId != userId) throw new ForbiddenException("Only the message author can edit the message.");
         message.Content = content; message.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
-        var recipients = await RecipientsAsync(message.RoomId, true, ct);
+        var recipients = await RecipientsAsync(message.RoomId, ct);
         await realtime.EnqueueDurableAsync(Delivery("MessageUpdated", message.RoomId, message.Id, userId, content, recipients), ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return await MapAsync(message, ct);
+        return await MapAsync(message, userId, ct);
     }
 
     public async Task<string> GetAttachmentUrlAsync(Guid userId, Guid attachmentId, Uri requestBaseUri, CancellationToken ct)
@@ -155,19 +252,17 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
             ?? throw new NotFoundException("Message", messageId);
         var initialAccess = await auth.GetRoomAccessAsync(initial.RoomId, userId, ct);
         if (!initialAccess.CanView) throw new NotFoundException("Message", messageId);
-        var initialDeletePermission = initial.SenderId == userId ? CommunityPermissions.MessageDeleteOwn : CommunityPermissions.MessageDeleteAny;
-        if (!initialAccess.Permissions.Contains(initialDeletePermission)) throw new ForbiddenException("You cannot delete this message.");
+        if (!CommunityPermissionRules.CanDeleteMessage(initialAccess.Permissions, initial.SenderId == userId)) throw new ForbiddenException("You cannot delete this message.");
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var communityId = await GetMessageCommunityIdAsync(messageId, ct);
         await CommunityTransactionLock.AcquireAsync(db, communityId, ct);
         var message = await LoadVisibleMessageAfterLockAsync(messageId, ct);
         var access = await auth.GetRoomAccessAsync(message.RoomId, userId, ct);
         if (!access.CanView) throw new NotFoundException("Message", messageId);
-        var deletePermission = message.SenderId == userId ? CommunityPermissions.MessageDeleteOwn : CommunityPermissions.MessageDeleteAny;
-        if (!access.Permissions.Contains(deletePermission)) throw new ForbiddenException("You cannot delete this message.");
+        if (!CommunityPermissionRules.CanDeleteMessage(access.Permissions, message.SenderId == userId)) throw new ForbiddenException("You cannot delete this message.");
         message.DeletedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
-        var recipients = await RecipientsAsync(message.RoomId, true, ct);
+        var recipients = await RecipientsAsync(message.RoomId, ct);
         await realtime.EnqueueDurableAsync(Delivery("MessageDeleted", message.RoomId, message.Id, userId, null, recipients), ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
@@ -196,21 +291,48 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
 
     public async Task SetReactionAsync(Guid userId, Guid messageId, string? type, CancellationToken ct)
     {
+        using var timing = new OperationTiming(logger, "Message.Reaction", null);
+        timing.SetMessageId(messageId);
+        timing.Start("Database.MessageLookup");
         var message = await VisibleMessages().SingleOrDefaultAsync(x => x.Id == messageId, ct) ?? throw new NotFoundException("Message", messageId);
+        timing.Stop();
+        timing.SetRoomId(message.RoomId);
+        timing.Start("Authorization.Initial");
         await auth.RequireRoomPermissionAsync(message.RoomId, userId, CommunityPermissions.MessageSend, ct);
         if (message.SenderId != userId && await IsBlockedPairAsync(userId, message.SenderId, ct)) throw new ForbiddenException("Direct interactions with this member are unavailable.");
+        timing.Stop();
+
+        timing.Start("Validation");
         if (!string.IsNullOrWhiteSpace(type))
         {
             type = type.Trim().ToUpperInvariant();
             if (type.Length > 20 || type.Any(c => !char.IsLetterOrDigit(c) && c != '_')) throw new ValidationException(new Dictionary<string, string[]> { ["type"] = ["Reaction type is invalid."] });
         }
+        timing.Stop();
+
+        timing.Start("Database.TransactionBegin");
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        timing.Stop();
+
+        timing.Start("Database.RoomCommunityLookup");
         var communityId = await db.Rooms.AsNoTracking().Where(x => x.Id == message.RoomId)
             .Select(x => (Guid?)x.CommunityId).SingleOrDefaultAsync(ct) ?? throw new NotFoundException("Room", message.RoomId);
+        timing.Stop();
+
+        timing.Start("Lock.Wait");
         await CommunityTransactionLock.AcquireAsync(db, communityId, ct);
+        timing.Stop();
+
+        timing.Start("Database.MessageRevalidation");
         message = await VisibleMessages().SingleOrDefaultAsync(x => x.Id == messageId, ct) ?? throw new NotFoundException("Message", messageId);
+        timing.Stop();
+
+        timing.Start("Authorization.Revalidate");
         await auth.RequireRoomPermissionAsync(message.RoomId, userId, CommunityPermissions.MessageSend, ct);
         if (message.SenderId != userId && await IsBlockedPairAsync(userId, message.SenderId, ct)) throw new ForbiddenException("Direct interactions with this member are unavailable.");
+        timing.Stop();
+
+        timing.Start("Database.ReactionWrite");
         int affected;
         if (string.IsNullOrWhiteSpace(type))
             affected = await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM \"RoomMessageReactions\" WHERE \"MessageId\" = {messageId} AND \"UserId\" = {userId}", ct);
@@ -225,11 +347,33 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
                    OR "RoomMessageReactions"."QuarantinedAt" IS NOT NULL
                 """, ct);
         }
-        if (affected == 0) { await tx.CommitAsync(ct); return; }
-        var recipients = await RecipientsAsync(message.RoomId, true, ct);
+        timing.Stop();
+        if (affected == 0)
+        {
+            timing.Start("Database.Commit");
+            await tx.CommitAsync(ct);
+            timing.Stop();
+            timing.Complete();
+            return;
+        }
+
+        timing.Start("Database.RecipientLookup");
+        var recipients = await RecipientsAsync(message.RoomId, ct);
+        timing.Stop();
+
+        timing.Start("Realtime.OutboxEnqueue");
         await realtime.EnqueueDurableAsync(new(new RealtimeEvent(Guid.NewGuid(), "ReactionUpdated", 1, DateTime.UtcNow, null, "ROOM", message.RoomId.ToString(),
             new Dictionary<string, object?> { ["messageId"] = messageId, ["userId"] = userId, ["type"] = type }), recipients, true), ct);
-        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        timing.Stop();
+
+        timing.Start("Database.SaveOutbox");
+        await db.SaveChangesAsync(ct);
+        timing.Stop();
+
+        timing.Start("Database.Commit");
+        await tx.CommitAsync(ct);
+        timing.Stop();
+        timing.Complete();
     }
 
     public async Task PinAsync(Guid userId, Guid messageId, bool pinned, CancellationToken ct)
@@ -263,7 +407,7 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
         else if (pin is not null && pin.RemovedAt == null) { pin.RemovedAt = DateTime.UtcNow; changed = true; }
         if (!changed) { await tx.CommitAsync(ct); return; }
         await db.SaveChangesAsync(ct);
-        var recipients = await RecipientsAsync(message.RoomId, true, ct);
+        var recipients = await RecipientsAsync(message.RoomId, ct);
         await realtime.EnqueueDurableAsync(Delivery(pinned ? "MessagePinned" : "MessageUnpinned", message.RoomId, messageId, userId, null, recipients), ct);
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
     }
@@ -273,7 +417,7 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
         if (!(await auth.GetRoomAccessAsync(roomId, userId, ct)).CanView) throw new NotFoundException("Room", roomId);
         var rows = await VisibleMessages().Where(x => x.RoomId == roomId && db.RoomMessagePins.Any(p => p.MessageId == x.Id && p.RoomId == roomId && p.RemovedAt == null && p.QuarantinedAt == null))
             .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id).ToListAsync(ct);
-        return await MapManyAsync(rows, ct);
+        return await MapManyAsync(rows, userId, ct);
     }
 
     public async Task MarkReadAsync(Guid userId, Guid roomId, Guid messageId, CancellationToken ct)
@@ -303,7 +447,7 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
             """, ct);
         if (affected > 0)
         {
-            var recipients = await RecipientsAsync(roomId, true, ct);
+            var recipients = await RecipientsAsync(roomId, ct);
             await realtime.EnqueueDurableAsync(new(new RealtimeEvent(Guid.NewGuid(), "RoomReadStateUpdated", 1, now, null, "ROOM", roomId.ToString(),
                 new Dictionary<string, object?> { ["userId"] = userId, ["messageId"] = msg.Id, ["readAt"] = now }), recipients, true), ct);
             await db.SaveChangesAsync(ct);
@@ -313,13 +457,26 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
 
     public async Task<int> UnreadCountAsync(Guid userId, Guid roomId, CancellationToken ct)
     {
+        using var timing = new OperationTiming(logger, "Message.UnreadCount", roomId);
+        timing.Start("Authorization.Initial");
         if (!(await auth.GetRoomAccessAsync(roomId, userId, ct)).CanView) throw new NotFoundException("Room", roomId);
+        timing.Stop();
+        timing.Start("Database.TransactionBegin");
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        timing.Stop();
+        timing.Start("Database.RoomCommunityLookup");
         var communityId = await db.Rooms.AsNoTracking().Where(x => x.Id == roomId)
             .Select(x => (Guid?)x.CommunityId).SingleOrDefaultAsync(ct) ?? throw new NotFoundException("Room", roomId);
-        await CommunityTransactionLock.AcquireAsync(db, communityId, ct);
+        timing.Stop();
+        timing.Start("Lock.Wait");
+        await CommunityTransactionLock.AcquireReadAsync(db, communityId, ct);
+        timing.Stop();
+        timing.Start("Authorization.Revalidate");
         if (!(await auth.GetRoomAccessAsync(roomId, userId, ct)).CanView) throw new NotFoundException("Room", roomId);
+        timing.Stop();
+        timing.Start("Database.ReadStateQuery");
         var state = await db.RoomReadStates.AsNoTracking().SingleOrDefaultAsync(x => x.RoomId == roomId && x.UserId == userId, ct);
+        timing.Stop();
         var query = VisibleMessages().Where(x => x.RoomId == roomId && x.SenderId != userId);
         if (state?.LastReadCreatedAt is DateTime time)
         {
@@ -329,8 +486,13 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
                 ? query.Where(x => x.CreatedAt > time || (x.CreatedAt == time && x.Id > lastReadMessageId))
                 : query.Where(x => x.CreatedAt >= time);
         }
+        timing.Start("Database.UnreadCountQuery");
         var count = await query.CountAsync(ct);
+        timing.Stop();
+        timing.Start("Database.TransactionCommit");
         await tx.CommitAsync(ct);
+        timing.Stop();
+        timing.Complete();
         return count;
     }
 
@@ -344,7 +506,7 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
             search = search.Where(x => x.CreatedAt < beforeCreatedAt.Value || (x.CreatedAt == beforeCreatedAt.Value && x.Id.CompareTo(beforeId.Value) < 0));
         var items = await search.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id).Take(limit + 1).ToListAsync(ct);
         var hasMore = items.Count > limit; if (hasMore) items.RemoveAt(items.Count - 1);
-        var page = await MapManyAsync(items, ct);
+        var page = await MapManyAsync(items, userId, ct);
         var cursor = hasMore && items.Count > 0 ? Convert.ToBase64String(Encoding.UTF8.GetBytes($"{items[^1].CreatedAt:O}|{items[^1].Id}")) : null;
         return new(page, cursor);
     }
@@ -369,47 +531,92 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
 
     private IQueryable<RoomMessage> VisibleMessages() => db.RoomMessages.Where(x => x.DeletedAt == null && x.QuarantinedAt == null
         && !db.CommunityBans.Any(b => b.CommunityId == x.Room.CommunityId && b.UserId == x.SenderId && b.RevokedAt == null && (b.ExpiresAt == null || b.ExpiresAt > DateTime.UtcNow)));
-    private async Task<IReadOnlyCollection<Guid>> RecipientsAsync(Guid roomId, bool canView, CancellationToken ct)
+    private async Task<IReadOnlyCollection<Guid>> RecipientsAsync(Guid roomId, CancellationToken ct)
     {
-        var room = await db.Rooms.Where(x => x.Id == roomId).Select(x => new { x.IsPublic, x.CommunityId }).SingleAsync(ct);
-        var members = db.CommunityMembers.Where(x => x.CommunityId == room.CommunityId && x.Status == CommunityMemberStatus.Active
-            && !db.CommunityBans.Any(b => b.CommunityId == room.CommunityId && b.UserId == x.UserId && b.RevokedAt == null && (b.ExpiresAt == null || b.ExpiresAt > DateTime.UtcNow)));
-        if (!room.IsPublic) members = members.Where(x => db.RoomMembers.Any(m => m.RoomId == roomId && m.UserId == x.UserId)
-            || db.Communities.Any(c => c.Id == room.CommunityId && c.OwnerId == x.UserId)
-            || db.CommunityMemberRoles.Where(r => r.CommunityId == room.CommunityId && r.UserId == x.UserId).SelectMany(r => r.Role.Permissions)
-                .Any(p => p.Permission.Code == "ROOM_MANAGE" || p.Permission.Code == "ROOM_MEMBER_MANAGE"));
-        var ids = await members.Select(x => x.UserId).ToListAsync(ct);
-        var ownerId = await db.Communities.Where(x => x.Id == room.CommunityId).Select(x => x.OwnerId).SingleOrDefaultAsync(ct);
-        if (ownerId != Guid.Empty && !await db.CommunityBans.AnyAsync(x => x.CommunityId == room.CommunityId && x.UserId == ownerId && x.RevokedAt == null && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), ct)) ids.Add(ownerId);
-        return ids.Distinct().ToArray();
+        var room = await db.Rooms.AsNoTracking().Where(x => x.Id == roomId)
+            .Select(x => new { x.CommunityId, x.IsPublic })
+            .SingleOrDefaultAsync(ct)
+            ?? throw new NotFoundException("Room", roomId);
+        return await RecipientsAsync(roomId, room.CommunityId, room.IsPublic, ct);
+    }
+
+    private async Task<IReadOnlyCollection<Guid>> RecipientsAsync(
+        Guid roomId,
+        Guid communityId,
+        bool? isPublic,
+        CancellationToken ct)
+    {
+        if (isPublic is null)
+        {
+            isPublic = await db.Rooms.AsNoTracking().Where(x => x.Id == roomId)
+                .Select(x => (bool?)x.IsPublic).SingleOrDefaultAsync(ct)
+                ?? throw new NotFoundException("Room", roomId);
+        }
+
+        var members = db.CommunityMembers.Where(x => x.CommunityId == communityId && x.Status == CommunityMemberStatus.Active
+            && !db.CommunityBans.Any(b => b.CommunityId == communityId && b.UserId == x.UserId && b.RevokedAt == null && (b.ExpiresAt == null || b.ExpiresAt > DateTime.UtcNow)));
+        if (!isPublic.Value) members = members.Where(x => db.RoomMembers.Any(m => m.RoomId == roomId && m.UserId == x.UserId)
+            || db.Communities.Any(c => c.Id == communityId && c.OwnerId == x.UserId));
+        var unbannedOwner = db.Communities.Where(x => x.Id == communityId && x.OwnerId != Guid.Empty
+            && !db.CommunityBans.Any(b => b.CommunityId == communityId && b.UserId == x.OwnerId && b.RevokedAt == null
+                && (b.ExpiresAt == null || b.ExpiresAt > DateTime.UtcNow)))
+            .Select(x => x.OwnerId);
+        return await members.Select(x => x.UserId).Union(unbannedOwner).ToArrayAsync(ct);
     }
     private static RealtimeDelivery Delivery(string type, Guid roomId, Guid id, Guid actor, string? content, IReadOnlyCollection<Guid> recipients) => new(
         new RealtimeEvent(Guid.NewGuid(), type, 1, DateTime.UtcNow, null, "ROOM", roomId.ToString(), new Dictionary<string, object?> { ["id"] = id, ["actorId"] = actor, ["content"] = content }), recipients, true);
-    private async Task<RoomMessageItem> MapAsync(RoomMessage message, CancellationToken ct)
+    private static RealtimeDelivery MessageCreatedDelivery(RoomMessage message, string? replyToContent, IReadOnlyCollection<Guid> recipients) => new(
+        new RealtimeEvent(Guid.NewGuid(), "MessageCreated", 1, message.CreatedAt, null, "ROOM", message.RoomId.ToString(),
+            new Dictionary<string, object?>
+            {
+                ["id"] = message.Id,
+                ["actorId"] = message.SenderId,
+                ["content"] = message.Content,
+                ["replyToMessageId"] = message.ReplyToMessageId,
+                ["replyToContent"] = replyToContent,
+                ["createdAt"] = message.CreatedAt,
+                ["updatedAt"] = message.UpdatedAt,
+                ["reactions"] = new Dictionary<string, int>(),
+                ["attachmentIds"] = message.Attachments.Select(attachment => attachment.Id).ToArray(),
+            }), recipients, true);
+    private async Task<RoomMessageItem> MapAsync(RoomMessage message, Guid userId, CancellationToken ct)
     {
-        return (await MapManyAsync([message], ct))[0];
+        return (await MapManyAsync([message], userId, ct))[0];
     }
-    private async Task<IReadOnlyList<RoomMessageItem>> MapManyAsync(IReadOnlyCollection<RoomMessage> messages, CancellationToken ct)
+    private async Task<IReadOnlyList<RoomMessageItem>> MapManyAsync(IReadOnlyCollection<RoomMessage> messages, Guid userId, CancellationToken ct)
     {
         if (messages.Count == 0) return [];
         var ids = messages.Select(x => x.Id).ToArray();
         var reactionRows = await db.RoomMessageReactions.AsNoTracking().Where(x => ids.Contains(x.MessageId) && x.QuarantinedAt == null)
-            .GroupBy(x => new { x.MessageId, x.Type }).Select(g => new { g.Key.MessageId, g.Key.Type, Count = g.Count() }).ToListAsync(ct);
+            .GroupBy(x => new { x.MessageId, x.Type })
+            .Select(g => new { g.Key.MessageId, g.Key.Type, Count = g.Count(), ViewerCount = g.Count(x => x.UserId == userId) })
+            .ToListAsync(ct);
+        var replyIds = messages.Where(x => x.ReplyToMessageId.HasValue).Select(x => x.ReplyToMessageId!.Value).Distinct().ToArray();
+        var replyContents = replyIds.Length == 0
+            ? new Dictionary<Guid, string?>()
+            : await VisibleMessages().Where(x => replyIds.Contains(x.Id))
+                .Select(x => new { x.Id, x.Content })
+                .ToDictionaryAsync(x => x.Id, x => x.Content, ct);
         var attachmentRows = await db.RoomMessageAttachments.AsNoTracking().Where(x => ids.Contains(x.RoomMessageId) && x.StorageKey != null)
             .Select(x => new { x.RoomMessageId, x.Id }).ToListAsync(ct);
-        return messages.Select(message => new RoomMessageItem(message.Id, message.RoomId, message.SenderId, message.Content, message.ReplyToMessageId,
-            message.CreatedAt, message.UpdatedAt,
-            reactionRows.Where(x => x.MessageId == message.Id).ToDictionary(x => x.Type, x => x.Count),
-            attachmentRows.Where(x => x.RoomMessageId == message.Id).Select(x => x.Id).ToArray())).ToArray();
+        return messages.Select(message =>
+        {
+            var messageReactions = reactionRows.Where(x => x.MessageId == message.Id).ToArray();
+            return new RoomMessageItem(message.Id, message.RoomId, message.SenderId, message.Content, message.ReplyToMessageId,
+                message.CreatedAt, message.UpdatedAt,
+                messageReactions.ToDictionary(x => x.Type, x => x.Count),
+                attachmentRows.Where(x => x.RoomMessageId == message.Id).Select(x => x.Id).ToArray(),
+                messageReactions.SingleOrDefault(x => x.ViewerCount > 0)?.Type,
+                message.ReplyToMessageId is Guid replyId ? replyContents.GetValueOrDefault(replyId) : null);
+        }).ToArray();
     }
     private static string EscapeLike(string value) => value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
 
     private Task<bool> IsBlockedPairAsync(Guid first, Guid second, CancellationToken ct) =>
         db.UserBlocks.AnyAsync(x => (x.BlockerId == first && x.BlockedId == second) || (x.BlockerId == second && x.BlockedId == first), ct);
 
-    private async Task CreateNotificationsAsync(RoomMessage message, RoomMessage? parent, string? content, CancellationToken ct)
+    private async Task CreateNotificationsAsync(RoomMessage message, Guid roomCommunity, RoomMessage? parent, string? content, CancellationToken ct)
     {
-        var roomCommunity = await db.Rooms.Where(x => x.Id == message.RoomId).Select(x => x.CommunityId).SingleAsync(ct);
         var mentionedNames = string.IsNullOrEmpty(content) ? [] : MentionPattern.Matches(content).Select(x => x.Groups[1].Value.ToLowerInvariant()).Distinct().ToArray();
         var mentioned = mentionedNames.Length == 0 ? [] : await db.Users.Where(x => x.IsActive && mentionedNames.Contains(x.Username.ToLower())).Select(x => new { x.Id, x.Username }).ToListAsync(ct);
         var targets = new Dictionary<Guid, string>();
@@ -444,5 +651,46 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
         var membership = await auth.GetAccessAsync(communityId, targetId, ct);
         if (!membership.IsMember || await IsBlockedPairAsync(actorId, targetId, ct)) return false;
         return (await auth.GetRoomAccessAsync(roomId, targetId, ct)).CanView;
+    }
+
+    private sealed class OperationTiming(ILogger<RoomMessageService>? logger, string operation, Guid? roomId) : IDisposable
+    {
+        private readonly Stopwatch total = Stopwatch.StartNew();
+        private Stopwatch? stageTimer;
+        private string? stage;
+        private Guid? currentRoomId = roomId;
+        private Guid? messageId;
+        private bool completed;
+
+        public void SetRoomId(Guid value) => currentRoomId = value;
+        public void SetMessageId(Guid value) => messageId = value;
+        public void Complete() => completed = true;
+
+        public void Start(string name)
+        {
+            Stop();
+            stage = name;
+            stageTimer = Stopwatch.StartNew();
+        }
+
+        public void Stop()
+        {
+            if (stageTimer is null || stage is null) return;
+            stageTimer.Stop();
+            logger?.LogInformation(
+                "Room messaging timing: {Operation} {Stage} {DurationMs} ms (room {RoomId}, message {MessageId})",
+                operation, stage, stageTimer.Elapsed.TotalMilliseconds, currentRoomId, messageId);
+            stageTimer = null;
+            stage = null;
+        }
+
+        public void Dispose()
+        {
+            Stop();
+            total.Stop();
+            logger?.LogInformation(
+                "Room messaging total timing: {Operation} {TotalDurationMs} ms, outcome {Outcome} (room {RoomId}, message {MessageId})",
+                operation, total.Elapsed.TotalMilliseconds, completed ? "succeeded" : "failed_or_cancelled", currentRoomId, messageId);
+        }
     }
 }

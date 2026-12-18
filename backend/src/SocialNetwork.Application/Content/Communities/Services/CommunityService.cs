@@ -109,8 +109,7 @@ public class CommunityService : ICommunityService
                 new CommunityRoleSummary
                 {
                     Id = ownerRole.Id,
-                    Name = ownerRole.Name,
-                    Position = ownerRole.Position
+                    Name = ownerRole.Name
                 }
             ]);
     }
@@ -135,13 +134,6 @@ public class CommunityService : ICommunityService
             throw new NotFoundException("Community", communityId);
         }
 
-        // Cộng đồng private chỉ hiển thị với người có membership
-        // (kể cả PENDING để FE hiển thị trạng thái chờ duyệt).
-        if (!community.IsPublic && !access.HasMembership)
-        {
-            throw new NotFoundException("Community", communityId);
-        }
-
         var memberCount = await _communityRepository.GetMemberCountAsync(
             communityId,
             cancellationToken);
@@ -151,7 +143,7 @@ public class CommunityService : ICommunityService
             memberCount,
             access.Permissions,
             access.MembershipStatus,
-            access.Roles);
+            access.IsMember ? access.Roles : Array.Empty<CommunityRoleSummary>());
     }
 
     public async Task<PagedResponse<CommunityResponse>> GetPagedAsync(
@@ -190,7 +182,8 @@ public class CommunityService : ICommunityService
                         : 0,
                     // Danh sách không truy vấn permission cho từng item
                     // để tránh N+1; chi tiết community mới trả MyPermissions.
-                    Array.Empty<string>()))
+                    Array.Empty<string>(),
+                    community.Members.FirstOrDefault()?.Status))
                 .ToArray(),
             Page = page,
             PageSize = pageSize,

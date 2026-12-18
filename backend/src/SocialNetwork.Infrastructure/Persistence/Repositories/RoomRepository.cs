@@ -122,7 +122,7 @@ public class RoomRepository : IRoomRepository
             .ToDictionary(property => property.Metadata.Name, property => property.CurrentValue);
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
         await CommunityTransactionLock.AcquireAsync(_dbContext, room.CommunityId, cancellationToken);
-        await _authorization.RequireCommunityPermissionAsync(room.CommunityId, actorUserId, CommunityPermissions.RoomManage, cancellationToken);
+        await _authorization.RequireRoomPermissionAsync(room.Id, actorUserId, CommunityPermissions.RoomEdit, cancellationToken);
         // Re-read and rebase the tracked entity after the lock. This preserves unrelated
         // fields written by an earlier operation while applying the caller's changed fields.
         var persisted = await _dbContext.Rooms.AsNoTracking()
@@ -154,10 +154,11 @@ public class RoomRepository : IRoomRepository
     {
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
         await CommunityTransactionLock.AcquireAsync(_dbContext, room.CommunityId, cancellationToken);
-        var access = await _authorization.GetAccessAsync(room.CommunityId, actorUserId, cancellationToken);
-        if (!access.IsMember || (!access.IsOwner && !access.Permissions.Contains(CommunityPermissions.RoomManage)
-            && !access.Permissions.Contains(CommunityPermissions.RoomDelete)))
-            throw new ForbiddenException("You do not have permission to delete this room.");
+        await _authorization.RequireRoomPermissionAsync(
+            room.Id,
+            actorUserId,
+            CommunityPermissions.RoomDelete,
+            cancellationToken);
         var persisted = await _dbContext.Rooms.AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == room.Id && x.CommunityId == room.CommunityId, cancellationToken)
             ?? throw new NotFoundException("Room", room.Id);
@@ -177,9 +178,7 @@ public class RoomRepository : IRoomRepository
         var members = _dbContext.CommunityMembers.Where(x => x.CommunityId == room.CommunityId && x.Status == SocialNetwork.Domain.Communities.Enums.CommunityMemberStatus.Active
             && !_dbContext.CommunityBans.Any(b => b.CommunityId == room.CommunityId && b.UserId == x.UserId && b.RevokedAt == null && (b.ExpiresAt == null || b.ExpiresAt > DateTime.UtcNow)));
         if (!room.IsPublic) members = members.Where(x => _dbContext.RoomMembers.Any(m => m.RoomId == room.Id && m.UserId == x.UserId)
-            || _dbContext.Communities.Any(c => c.Id == room.CommunityId && c.OwnerId == x.UserId)
-            || _dbContext.CommunityMemberRoles.Where(r => r.CommunityId == room.CommunityId && r.UserId == x.UserId).SelectMany(r => r.Role.Permissions)
-                .Any(p => p.Permission.Code == "ROOM_MANAGE" || p.Permission.Code == "ROOM_MEMBER_MANAGE"));
+            || _dbContext.Communities.Any(c => c.Id == room.CommunityId && c.OwnerId == x.UserId));
         var result = await members.Select(x => x.UserId).ToListAsync(ct);
         var owner = await _dbContext.Communities.Where(x => x.Id == room.CommunityId).Select(x => x.OwnerId).SingleOrDefaultAsync(ct);
         if (owner != Guid.Empty && !await _dbContext.CommunityBans.AnyAsync(x => x.CommunityId == room.CommunityId && x.UserId == owner && x.RevokedAt == null && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), ct)) result.Add(owner);

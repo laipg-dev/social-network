@@ -21,9 +21,7 @@ public sealed class RealtimeSubscriptionAuthorization(AppDbContext db) : IRealti
             if (!await db.Communities.AsNoTracking().AnyAsync(x => x.Id == room.CommunityId && x.Status == "ACTIVE", cancellationToken)) return false;
             if (room.IsPublic) return true;
             var owner = await db.Communities.AsNoTracking().AnyAsync(x => x.Id == room.CommunityId && x.OwnerId == userId, cancellationToken);
-            return owner || await db.RoomMembers.AnyAsync(x => x.RoomId == resourceId && x.UserId == userId, cancellationToken)
-                || await db.CommunityMemberRoles.Where(x => x.CommunityId == room.CommunityId && x.UserId == userId)
-                    .SelectMany(x => x.Role.Permissions).AnyAsync(x => x.Permission.Code == "ROOM_MANAGE" || x.Permission.Code == "ROOM_MEMBER_MANAGE", cancellationToken);
+            return owner || await db.RoomMembers.AnyAsync(x => x.RoomId == resourceId && x.UserId == userId, cancellationToken);
         }
         if (type == "DIRECT_CONVERSATION")
         {
@@ -67,9 +65,7 @@ public sealed class RealtimeSubscriptionAuthorization(AppDbContext db) : IRealti
             var q = db.CommunityMembers.AsNoTracking().Where(x => x.CommunityId == room.CommunityId && x.Status == CommunityMemberStatus.Active
                 && !db.CommunityBans.Any(b => b.CommunityId == room.CommunityId && b.UserId == x.UserId && b.RevokedAt == null && (b.ExpiresAt == null || b.ExpiresAt > DateTime.UtcNow)));
             if (!room.IsPublic) q = q.Where(x => db.RoomMembers.Any(m => m.RoomId == resourceId && m.UserId == x.UserId)
-                || db.Communities.Any(c => c.Id == room.CommunityId && c.OwnerId == x.UserId)
-                || db.CommunityMemberRoles.Where(r => r.CommunityId == room.CommunityId && r.UserId == x.UserId).SelectMany(r => r.Role.Permissions)
-                    .Any(p => p.Permission.Code == "ROOM_MANAGE" || p.Permission.Code == "ROOM_MEMBER_MANAGE"));
+                || db.Communities.Any(c => c.Id == room.CommunityId && c.OwnerId == x.UserId));
             var recipients = await q.Select(x => x.UserId).ToListAsync(cancellationToken);
             var ownerId = await db.Communities.AsNoTracking().Where(c => c.Id == room.CommunityId && c.Status == "ACTIVE")
                 .Select(c => c.OwnerId).SingleOrDefaultAsync(cancellationToken);

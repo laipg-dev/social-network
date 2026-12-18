@@ -39,7 +39,7 @@ public class RoomPermissionRepository : IRoomPermissionRepository
         var communityId = await _dbContext.Rooms.Where(x => x.Id == roomId).Select(x => x.CommunityId).SingleAsync(cancellationToken);
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
         await CommunityTransactionLock.AcquireAsync(_dbContext, communityId, cancellationToken);
-        await _authorization.RequireCommunityPermissionAsync(communityId, actorUserId, CommunityPermissions.RoomManage, cancellationToken);
+        await _authorization.RequireRoomPermissionAsync(roomId, actorUserId, CommunityPermissions.RoomEdit, cancellationToken);
         var existing = await _dbContext.RoomRolePermissions
             .Where(x => x.RoomId == roomId
                 && x.RoleId == roleId)
@@ -72,7 +72,7 @@ public class RoomPermissionRepository : IRoomPermissionRepository
         var communityId = await _dbContext.Rooms.Where(x => x.Id == roomId).Select(x => x.CommunityId).SingleAsync(cancellationToken);
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
         await CommunityTransactionLock.AcquireAsync(_dbContext, communityId, cancellationToken);
-        await _authorization.RequireCommunityPermissionAsync(communityId, actorUserId, CommunityPermissions.RoomManage, cancellationToken);
+        await _authorization.RequireRoomPermissionAsync(roomId, actorUserId, CommunityPermissions.RoomEdit, cancellationToken);
         var entity = await _dbContext.RoomRolePermissions
             .FirstOrDefaultAsync(
                 x => x.RoomId == roomId

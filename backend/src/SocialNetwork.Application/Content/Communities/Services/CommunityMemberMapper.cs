@@ -19,12 +19,11 @@ public static class CommunityMemberMapper
             JoinedAt = member.JoinedAt,
             LeftAt = member.LeftAt,
             Roles = member.Roles
-                .OrderByDescending(x => x.Role.Position)
+                .OrderBy(x => x.Role.Name, StringComparer.Ordinal)
                 .Select(x => new CommunityRoleSummary
                 {
                     Id = x.Role.Id,
-                    Name = x.Role.Name,
-                    Position = x.Role.Position
+                    Name = x.Role.Name
                 })
                 .ToArray()
         };

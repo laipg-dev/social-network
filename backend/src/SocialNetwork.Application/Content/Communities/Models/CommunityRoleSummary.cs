@@ -6,5 +6,4 @@ public sealed class CommunityRoleSummary
 
     public string Name { get; init; } = string.Empty;
 
-    public int Position { get; init; }
 }

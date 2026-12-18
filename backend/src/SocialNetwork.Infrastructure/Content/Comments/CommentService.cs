@@ -19,11 +19,17 @@ public sealed class CommentService(AppDbContext dbContext, IPostAccessService po
         CreateCommentRequest request,
         CancellationToken cancellationToken)
     {
-        await postAccess.EnsureCanViewAsync(postId,authorId,cancellationToken);
-        var communityId = await dbContext.Posts.Where(x => x.Id == postId).Select(x => (Guid?)x.CommunityId).SingleOrDefaultAsync(cancellationToken)
+        await postAccess.EnsureCanViewAsync(postId, authorId, cancellationToken);
+
+        var post = await dbContext.Posts
+            .Where(x => x.Id == postId)
+            .Select(x => new { x.CommunityId })
+            .SingleOrDefaultAsync(cancellationToken)
             ?? throw new NotFoundException("Post", postId);
+
         Comment? comment = null;
-        if (communityId is Guid community)
+
+        if (post.CommunityId is Guid community)
         {
             await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
             await CommunityTransactionLock.AcquireAsync(dbContext, community, cancellationToken);
@@ -43,29 +49,30 @@ public sealed class CommentService(AppDbContext dbContext, IPostAccessService po
             await QueueCommentNotificationsAsync(comment, cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);
         }
+
         return Map(comment, []);
     }
 
-    public async Task<PagedResponse<CommentResponse>> GetForPostAsync(Guid postId,Guid? viewerId,int page,int pageSize,CancellationToken cancellationToken)
+    public async Task<PagedResponse<CommentResponse>> GetForPostAsync(Guid postId, Guid? viewerId, int page, int pageSize, CancellationToken cancellationToken)
     {
-        await postAccess.EnsureCanViewAsync(postId,viewerId,cancellationToken);
-        page=Math.Max(page,1);pageSize=Math.Clamp(pageSize,1,100);
-        var query=dbContext.Comments.AsNoTracking().Where(comment=>comment.PostId==postId&&comment.Status=="ACTIVE"&&comment.QuarantinedAt==null&&comment.ParentCommentId==null);
-        var total=await query.CountAsync(cancellationToken);
+        await postAccess.EnsureCanViewAsync(postId, viewerId, cancellationToken);
+        page = Math.Max(page, 1); pageSize = Math.Clamp(pageSize, 1, 100);
+        var query = dbContext.Comments.AsNoTracking().Where(comment => comment.PostId == postId && comment.Status == "ACTIVE" && comment.QuarantinedAt == null && comment.ParentCommentId == null);
+        var total = await query.CountAsync(cancellationToken);
         var roots = await query
-            .OrderBy(comment=>comment.CreatedAt).ThenBy(comment=>comment.Id)
-            .Skip((page-1)*pageSize).Take(pageSize).ToListAsync(cancellationToken);
+            .OrderBy(comment => comment.CreatedAt).ThenBy(comment => comment.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(cancellationToken);
         var comments = await dbContext.Comments
             .AsNoTracking()
             .Where(comment => comment.PostId == postId && comment.Status == "ACTIVE" && comment.QuarantinedAt == null)
-            .OrderBy(comment => comment.CreatedAt).ThenBy(comment=>comment.Id)
+            .OrderBy(comment => comment.CreatedAt).ThenBy(comment => comment.Id)
             .ToListAsync(cancellationToken);
 
         var byParent = comments
             .Where(comment => comment.ParentCommentId is not null)
             .GroupBy(comment => comment.ParentCommentId!.Value)
             .ToDictionary(group => group.Key, group => group.ToList());
-        return new PagedResponse<CommentResponse>{Items=roots.Select(comment=>Map(comment,BuildReplies(comment.Id,byParent))).ToArray(),Page=page,PageSize=pageSize,TotalCount=total};
+        return new PagedResponse<CommentResponse> { Items = roots.Select(comment => Map(comment, BuildReplies(comment.Id, byParent))).ToArray(), Page = page, PageSize = pageSize, TotalCount = total };
     }
 
     public async Task<CommentResponse> UpdateAsync(
@@ -78,7 +85,7 @@ public sealed class CommentService(AppDbContext dbContext, IPostAccessService po
             .SingleOrDefaultAsync(item => item.Id == id && item.Status == "ACTIVE" && item.QuarantinedAt == null, cancellationToken)
             ?? throw new NotFoundException("Comment", id);
         EnsureAuthor(comment, authorId);
-        await postAccess.EnsureCanViewAsync(comment.PostId,authorId,cancellationToken);
+        await postAccess.EnsureCanViewAsync(comment.PostId, authorId, cancellationToken);
         var communityId = await dbContext.Posts.Where(x => x.Id == comment.PostId).Select(x => (Guid?)x.CommunityId).SingleOrDefaultAsync(cancellationToken);
         if (communityId is Guid community)
         {
@@ -106,7 +113,7 @@ public sealed class CommentService(AppDbContext dbContext, IPostAccessService po
             .SingleOrDefaultAsync(item => item.Id == id && item.Status == "ACTIVE" && item.QuarantinedAt == null, cancellationToken)
             ?? throw new NotFoundException("Comment", id);
         EnsureAuthor(comment, authorId);
-        await postAccess.EnsureCanViewAsync(comment.PostId,authorId,cancellationToken);
+        await postAccess.EnsureCanViewAsync(comment.PostId, authorId, cancellationToken);
         var communityId = await dbContext.Posts.Where(x => x.Id == comment.PostId).Select(x => (Guid?)x.CommunityId).SingleOrDefaultAsync(cancellationToken);
         if (communityId is Guid community)
         {

@@ -10,8 +10,6 @@ namespace SocialNetwork.Application.Content.Communities.Services;
 
 public class CommunityRoleService : ICommunityRoleService
 {
-    private const int DefaultNewRolePosition = 10;
-
     private readonly ICommunityRepository _communityRepository;
     private readonly ICommunityRoleRepository _roleRepository;
     private readonly ICommunityMemberRepository _memberRepository;
@@ -52,7 +50,7 @@ public class CommunityRoleService : ICommunityRoleService
             cancellationToken);
 
         return roles
-            .OrderByDescending(x => x.Position)
+            .OrderBy(x => x.Name, StringComparer.Ordinal)
             .Select(role => ToResponse(
                 role,
                 counts.TryGetValue(role.Id, out var count) ? count : 0))
@@ -98,9 +96,10 @@ public class CommunityRoleService : ICommunityRoleService
             cancellationToken);
 
         var name = NormalizeName(request.Name);
-        var position = request.Position ?? DefaultNewRolePosition;
-
-        EnsureCanManagePosition(access, position);
+        var permissions = await ResolvePermissionSelectionAsync(
+            request.PermissionCodes ?? [],
+            access,
+            cancellationToken);
 
         if (await _roleRepository.NameExistsAsync(
                 communityId,
@@ -111,18 +110,25 @@ public class CommunityRoleService : ICommunityRoleService
                 $"Role '{name}' already exists in this community.");
         }
 
+        var roleId = Guid.NewGuid();
         var role = new CommunityRole
         {
-            Id = Guid.NewGuid(),
+            Id = roleId,
             CommunityId = communityId,
             Name = name,
-            Position = position,
-            IsDefault = false
+            IsDefault = false,
+            Permissions = permissions
+                .Select(permission => new RolePermission
+                {
+                    RoleId = roleId,
+                    PermissionId = permission.Id
+                })
+                .ToList()
         };
 
         await _roleRepository.AddAsync(role, cancellationToken);
 
-        return ToResponse(role, memberCount: 0);
+        return ToResponse(role, memberCount: 0, permissions);
     }
 
     public async Task<CommunityRoleResponse> UpdateAsync(
@@ -144,8 +150,6 @@ public class CommunityRoleService : ICommunityRoleService
             cancellationToken);
 
         EnsureNotOwnerRole(role);
-        EnsureCanManagePosition(access, role.Position);
-        EnsureCanManagePosition(access, request.Position);
 
         var name = NormalizeName(request.Name);
 
@@ -159,10 +163,31 @@ public class CommunityRoleService : ICommunityRoleService
                 $"Role '{name}' already exists in this community.");
         }
 
-        role.Name = name;
-        role.Position = request.Position;
+        var permissions = request.PermissionCodes is null
+            ? null
+            : await ResolvePermissionSelectionAsync(
+                request.PermissionCodes,
+                access,
+                cancellationToken,
+                role.Permissions
+                    .Where(x => x.Permission is not null)
+                    .Select(x => x.Permission.Code)
+                    .ToArray());
 
-        await _roleRepository.UpdateAsync(role, cancellationToken);
+        role.Name = name;
+
+        if (permissions is null)
+        {
+            await _roleRepository.UpdateAsync(role, cancellationToken);
+        }
+        else
+        {
+            await _roleRepository.UpdateWithPermissionsAsync(
+                role,
+                permissions.Select(x => x.Id).ToArray(),
+                currentUserId,
+                cancellationToken);
+        }
 
         var counts = await _roleRepository.GetMemberCountsAsync(
             communityId,
@@ -170,7 +195,8 @@ public class CommunityRoleService : ICommunityRoleService
 
         return ToResponse(
             role,
-            counts.TryGetValue(role.Id, out var count) ? count : 0);
+            counts.TryGetValue(role.Id, out var count) ? count : 0,
+            permissions);
     }
 
     public async Task DeleteAsync(
@@ -180,7 +206,7 @@ public class CommunityRoleService : ICommunityRoleService
         Guid? reassignToRoleId,
         CancellationToken cancellationToken = default)
     {
-        var access = await _authorization.RequireCommunityPermissionAsync(
+        await _authorization.RequireCommunityPermissionAsync(
             communityId,
             currentUserId,
             CommunityPermissions.CommunityRoleManage,
@@ -192,7 +218,6 @@ public class CommunityRoleService : ICommunityRoleService
             cancellationToken);
 
         EnsureNotOwnerRole(role);
-        EnsureCanManagePosition(access, role.Position);
 
         if (role.IsDefault)
         {
@@ -240,8 +265,6 @@ public class CommunityRoleService : ICommunityRoleService
                     "Members cannot be reassigned to the Owner role.");
             }
 
-            EnsureCanManagePosition(access, targetRole.Position);
-
         }
 
         await _roleRepository.DeleteWithReassignmentAsync(
@@ -254,7 +277,7 @@ public class CommunityRoleService : ICommunityRoleService
         Guid roleId,
         CancellationToken cancellationToken = default)
     {
-        var access = await _authorization.RequireCommunityPermissionAsync(
+        await _authorization.RequireCommunityPermissionAsync(
             communityId,
             currentUserId,
             CommunityPermissions.CommunityRoleManage,
@@ -266,8 +289,6 @@ public class CommunityRoleService : ICommunityRoleService
             cancellationToken);
 
         EnsureNotOwnerRole(role);
-        EnsureCanManagePosition(access, role.Position);
-
         // Always serialize the request; the role may have stopped being default while this snapshot waited.
         await _roleRepository.SetDefaultAsync(role, currentUserId, cancellationToken);
 
@@ -278,80 +299,6 @@ public class CommunityRoleService : ICommunityRoleService
         return ToResponse(
             role,
             counts.TryGetValue(role.Id, out var count) ? count : 0);
-    }
-
-    public async Task<IReadOnlyList<CommunityRoleResponse>> ReorderAsync(
-        Guid currentUserId,
-        Guid communityId,
-        ReorderCommunityRolesRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        var access = await _authorization.RequireCommunityPermissionAsync(
-            communityId,
-            currentUserId,
-            CommunityPermissions.CommunityRoleManage,
-            cancellationToken);
-
-        var roles = await _roleRepository.GetByCommunityAsync(
-            communityId,
-            cancellationToken);
-
-        var rolesById = roles.ToDictionary(x => x.Id);
-
-        var items = request.Items;
-
-        if (items.Select(x => x.RoleId).Distinct().Count() != items.Count)
-        {
-            throw new ValidationException(
-                new Dictionary<string, string[]>
-                {
-                    ["Items"] = ["RoleId must be unique in the request."]
-                });
-        }
-
-        if (items.Select(x => x.Position).Distinct().Count() != items.Count)
-        {
-            throw new ValidationException(
-                new Dictionary<string, string[]>
-                {
-                    ["Items"] = ["Position must be unique in the request."]
-                });
-        }
-
-        foreach (var item in items)
-        {
-            if (!rolesById.TryGetValue(item.RoleId, out var role))
-            {
-                throw new NotFoundException("Role", item.RoleId);
-            }
-
-            if (string.Equals(
-                    role.Name,
-                    CommunityRoleDefaults.Owner,
-                    StringComparison.Ordinal))
-            {
-                throw new BusinessRuleException(
-                    "The Owner role position cannot be changed.");
-            }
-
-            EnsureCanManagePosition(access, role.Position);
-            EnsureCanManagePosition(access, item.Position);
-
-            role.Position = item.Position;
-        }
-
-        await _roleRepository.SaveChangesAsync(cancellationToken);
-
-        var counts = await _roleRepository.GetMemberCountsAsync(
-            communityId,
-            cancellationToken);
-
-        return roles
-            .OrderByDescending(x => x.Position)
-            .Select(role => ToResponse(
-                role,
-                counts.TryGetValue(role.Id, out var count) ? count : 0))
-            .ToArray();
     }
 
     public async Task<IReadOnlyList<PermissionResponse>> GetPermissionsAsync(
@@ -393,48 +340,15 @@ public class CommunityRoleService : ICommunityRoleService
             cancellationToken);
 
         EnsureNotOwnerRole(role);
-        EnsureCanManagePosition(access, role.Position);
 
-        var codes = request.Codes
-            .Where(code => !string.IsNullOrWhiteSpace(code))
-            .Select(code => code.Trim())
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-
-        var permissions = await _permissionRepository.GetByCodesAsync(
-            codes,
-            cancellationToken);
-
-        var foundCodes = permissions
-            .Select(x => x.Code)
-            .ToHashSet(StringComparer.Ordinal);
-
-        var unknownCodes = codes
-            .Where(code => !foundCodes.Contains(code))
-            .ToArray();
-
-        if (unknownCodes.Length > 0)
-        {
-            throw new ValidationException(
-                new Dictionary<string, string[]>
-                {
-                    ["Codes"] =
-                        [$"Unknown permission(s): {string.Join(", ", unknownCodes)}."]
-                });
-        }
-
-        if (!access.IsOwner)
-        {
-            var forbiddenCodes = codes
-                .Where(code => !access.Permissions.Contains(code))
-                .ToArray();
-
-            if (forbiddenCodes.Length > 0)
-            {
-                throw new ForbiddenException(
-                    $"You cannot grant permissions you do not have: {string.Join(", ", forbiddenCodes)}.");
-            }
-        }
+        var permissions = await ResolvePermissionSelectionAsync(
+            request.Codes,
+            access,
+            cancellationToken,
+            role.Permissions
+                .Where(x => x.Permission is not null)
+                .Select(x => x.Permission.Code)
+                .ToArray());
 
         await _roleRepository.ReplacePermissionsAsync(
             role,
@@ -450,15 +364,11 @@ public class CommunityRoleService : ICommunityRoleService
         {
             Id = role.Id,
             Name = role.Name,
-            Position = role.Position,
             IsDefault = role.IsDefault,
             MemberCount = counts.TryGetValue(role.Id, out var count)
                 ? count
                 : 0,
-            Permissions = permissions
-                .OrderBy(x => x.Code, StringComparer.Ordinal)
-                .Select(MapPermission)
-                .ToArray()
+            Permissions = MapPermissions(permissions)
         };
     }
 
@@ -469,7 +379,7 @@ public class CommunityRoleService : ICommunityRoleService
         UpdateMemberRolesRequest request,
         CancellationToken cancellationToken = default)
     {
-        var access = await _authorization.RequireCommunityPermissionAsync(
+        await _authorization.RequireCommunityPermissionAsync(
             communityId,
             currentUserId,
             CommunityPermissions.CommunityRoleManage,
@@ -489,7 +399,7 @@ public class CommunityRoleService : ICommunityRoleService
         var member = await _memberRepository.GetAsync(
             communityId,
             userId,
-            includeRoles: true,
+            includeRoles: false,
             cancellationToken)
             ?? throw new NotFoundException("Membership", userId);
 
@@ -529,16 +439,6 @@ public class CommunityRoleService : ICommunityRoleService
                     "The Owner role cannot be assigned. Transfer ownership instead.");
             }
 
-            EnsureCanManagePosition(access, role.Position);
-        }
-
-        // Không được đổi role của người có role ngang/cao hơn mình.
-        foreach (var link in member.Roles)
-        {
-            if (rolesById.TryGetValue(link.RoleId, out var existingRole))
-            {
-                EnsureCanManagePosition(access, existingRole.Position);
-            }
         }
 
         Guid[] finalRoleIds;
@@ -594,13 +494,6 @@ public class CommunityRoleService : ICommunityRoleService
         }
     }
 
-    private static void EnsureCanManagePosition(
-        CommunityAccess access,
-        int position)
-    {
-        RolePositionRules.EnsureCanManagePosition(access, position);
-    }
-
     private static string NormalizeName(string? name)
     {
         var normalized = name?.Trim();
@@ -620,36 +513,177 @@ public class CommunityRoleService : ICommunityRoleService
 
     private static CommunityRoleResponse ToResponse(
         CommunityRole role,
-        int memberCount)
+        int memberCount,
+        IReadOnlyList<Permission>? permissionOverride = null)
     {
         return new CommunityRoleResponse
         {
             Id = role.Id,
             Name = role.Name,
-            Position = role.Position,
             IsDefault = role.IsDefault,
             MemberCount = memberCount,
-            Permissions = MapPermissions(role)
+            Permissions = permissionOverride is null
+                ? MapPermissions(role)
+                : MapPermissions(permissionOverride)
         };
     }
 
     private static IReadOnlyList<PermissionResponse> MapPermissions(
         CommunityRole role)
     {
-        return role.Permissions
+        return MapPermissions(role.Permissions
             .Where(x => x.Permission is not null)
-            .OrderBy(x => x.Permission.Code, StringComparer.Ordinal)
-            .Select(x => MapPermission(x.Permission))
+            .Select(x => x.Permission));
+    }
+
+    private static IReadOnlyList<PermissionResponse> MapPermissions(
+        IEnumerable<Permission> permissions)
+    {
+        var sourcePermissions = permissions.ToArray();
+        return sourcePermissions
+            .GroupBy(
+                permission => CommunityPermissionRules.ToRoleDisplayPermissionCode(permission.Code),
+                StringComparer.Ordinal)
+            .OrderBy(group => group.Key, StringComparer.Ordinal)
+            .Select(group =>
+            {
+                var permission = group.FirstOrDefault(item =>
+                    string.Equals(item.Code, group.Key, StringComparison.Ordinal))
+                    ?? group.First();
+                var description = group.Key switch
+                {
+                    CommunityPermissions.RoomMemberManage
+                        when group.Any(item => item.Code == CommunityPermissions.RoomAccessManage)
+                        => "Manage room members and private-room access (legacy access-management grant).",
+                    CommunityPermissions.RoomManage
+                        when !group.Any(item => item.Code == CommunityPermissions.RoomManage)
+                            && group.Any(item => item.Code == CommunityPermissions.RoomEdit)
+                            && group.Any(item => item.Code == CommunityPermissions.RoomDelete)
+                        => "Legacy edit and delete grants together provide room management.",
+                    CommunityPermissions.RoomManage
+                        when !group.Any(item => item.Code == CommunityPermissions.RoomManage)
+                            && group.Any(item => item.Code == CommunityPermissions.RoomEdit)
+                            && !group.Any(item => item.Code == CommunityPermissions.RoomDelete)
+                        => "Legacy grant: edit, configure, and reorder rooms; does not allow deletion.",
+                    CommunityPermissions.RoomManage
+                        when !group.Any(item => item.Code == CommunityPermissions.RoomManage)
+                            && group.Any(item => item.Code == CommunityPermissions.RoomDelete)
+                            && !group.Any(item => item.Code == CommunityPermissions.RoomEdit)
+                        => "Legacy grant: delete rooms; does not allow editing.",
+                    _ => permission.Description
+                };
+                return MapPermission(permission, group.Key, description);
+            })
             .ToArray();
     }
 
-    private static PermissionResponse MapPermission(Permission permission)
+    private async Task<IReadOnlyList<Permission>> ResolvePermissionSelectionAsync(
+        IReadOnlyCollection<string> requestedCodes,
+        CommunityAccess access,
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<string>? existingRoleCodes = null)
     {
+        var rawCodes = requestedCodes
+            .Where(code => !string.IsNullOrWhiteSpace(code))
+            .Select(code => code.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        var legacyCodes = rawCodes
+            .Where(code => code is CommunityPermissions.RoomAccessManage
+                or CommunityPermissions.RoomEdit
+                or CommunityPermissions.RoomDelete)
+            .ToArray();
+        if (legacyCodes.Length > 0)
+        {
+            throw new ValidationException(
+                new Dictionary<string, string[]>
+                {
+                    ["PermissionCodes"] =
+                        [$"Legacy permission(s) cannot be assigned to a Community Role: {string.Join(", ", legacyCodes)}."]
+                });
+        }
+
+        var codes = rawCodes;
+
+        var roleSelectionErrors = CommunityPermissionRules.ValidateRolePermissionCodes(codes);
+        if (roleSelectionErrors.Count > 0)
+        {
+            throw new ValidationException(
+                new Dictionary<string, string[]>
+                {
+                    ["PermissionCodes"] = roleSelectionErrors.ToArray()
+                });
+        }
+
+        var permissionCodesToResolve = CommunityPermissionRules.PreserveLegacyRoomManagementGrants(
+            codes,
+            existingRoleCodes);
+        var permissions = await _permissionRepository.GetByCodesAsync(
+            permissionCodesToResolve,
+            cancellationToken);
+        var foundCodes = permissions
+            .Select(x => x.Code)
+            .ToHashSet(StringComparer.Ordinal);
+        var unknownCodes = permissionCodesToResolve
+            .Where(code => !foundCodes.Contains(code))
+            .ToArray();
+
+        if (unknownCodes.Length > 0)
+        {
+            throw new ValidationException(
+                new Dictionary<string, string[]>
+                {
+                    ["PermissionCodes"] =
+                        [$"Unknown permission(s): {string.Join(", ", unknownCodes)}."]
+                });
+        }
+
+        var selectionErrors = CommunityPermissionRules.ValidateSelection(codes);
+        if (selectionErrors.Count > 0)
+        {
+            throw new ValidationException(
+                new Dictionary<string, string[]>
+                {
+                    ["PermissionCodes"] = selectionErrors.ToArray()
+                });
+        }
+
+        if (!access.IsOwner)
+        {
+            var forbiddenCodes = codes
+                .Where(code => !access.Permissions.Contains(code))
+                .ToArray();
+
+            if (forbiddenCodes.Length > 0)
+            {
+                throw new ForbiddenException(
+                    $"You cannot grant permissions you do not have: {string.Join(", ", forbiddenCodes)}.");
+            }
+        }
+
+        return permissions;
+    }
+
+    private static PermissionResponse MapPermission(
+        Permission permission,
+        string? codeOverride = null,
+        string? descriptionOverride = null)
+    {
+        var code = codeOverride ?? permission.Code;
+        var metadata = CommunityPermissionRules.GetMetadata(code);
         return new PermissionResponse
         {
             Id = permission.Id,
-            Code = permission.Code,
-            Description = permission.Description
+            Code = code,
+            Description = descriptionOverride ?? permission.Description,
+            Category = metadata.Category,
+            RequiredPermissionCodes = metadata.RequiredPermissionCodes,
+            ConflictingPermissionCodes = metadata.ConflictingPermissionCodes,
+            IncludedPermissionCodes = metadata.IncludedPermissionCodes,
+            IncludedByPermissionCodes = metadata.IncludedByPermissionCodes,
+            OverlappingPermissionCodes = metadata.OverlappingPermissionCodes,
+            IsEnforced = metadata.IsEnforced
         };
     }
 }

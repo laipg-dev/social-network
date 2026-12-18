@@ -121,21 +121,6 @@ public class CommunityRolesController : ControllerBase
         return Ok(result);
     }
 
-    [HttpPut("order")]
-    public async Task<IActionResult> Reorder(
-        Guid communityId,
-        [FromBody] ReorderCommunityRolesRequest request,
-        CancellationToken cancellationToken)
-    {
-        var result = await _roleService.ReorderAsync(
-            _currentUser.UserId,
-            communityId,
-            request,
-            cancellationToken);
-
-        return Ok(result);
-    }
-
     [HttpGet("{roleId:guid}/permissions")]
     public async Task<IActionResult> GetPermissions(
         Guid communityId,

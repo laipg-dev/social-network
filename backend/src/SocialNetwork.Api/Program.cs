@@ -1,4 +1,4 @@
-using SocialNetwork.Infrastructure;
+﻿using SocialNetwork.Infrastructure;
 using SocialNetwork.Api.Middleware;
 using SocialNetwork.Api.Extensions;
 using SocialNetwork.Api.Hubs;
@@ -33,6 +33,7 @@ using SocialNetwork.Infrastructure.Messaging;
 using SocialNetwork.Application.Content.Messaging.DirectMessages;
 using SocialNetwork.Domain.Messaging.Entities;
 using SocialNetwork.Api.Realtime;
+using SocialNetwork.Api.Services.Calls;
 using SocialNetwork.Api.Configuration;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -88,6 +89,10 @@ builder.Services.AddSignalR();
 builder.Services.AddHttpClient();
 builder.Services.AddScoped<ILiveKitProvider, LiveKitProvider>();
 builder.Services.AddScoped<IVoiceSessionTokenService, VoiceSessionTokenService>();
+builder.Services.AddScoped<IVoiceSessionService, VoiceSessionService>();
+builder.Services.AddScoped<ICommunityVoiceModerationService, CommunityVoiceModerationService>();
+builder.Services.AddScoped<IPrivateCallService, PrivateCallService>();
+builder.Services.AddScoped<IGroupCallService, GroupCallService>();
 builder.Services.AddScoped<
     IRealtimeNotifier,
     SignalRRealtimeNotifier>();
@@ -146,6 +151,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseExceptionHandler();
+app.UseMiddleware<RoomMessageApiTimingMiddleware>();
 
 // Railway terminates public HTTPS at its edge. Do not redirect using the internal HTTP
 // scheme: forwarded headers are intentionally not trusted because Railway proxy IPs

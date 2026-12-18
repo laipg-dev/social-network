@@ -42,7 +42,6 @@ export function useCommunityRoleManagement(id: string) {
     update: useMutation({ mutationFn: ({ roleId, body }: { roleId: string; body: import('../types').CommunityRoleInput }) => communityService.updateRole(id, roleId, body), onSuccess: refresh }),
     remove: useMutation({ mutationFn: ({ roleId, reassignToRoleId }: { roleId: string; reassignToRoleId?: string }) => communityService.deleteRole(id, roleId, reassignToRoleId), onSuccess: refresh }),
     setDefault: useMutation({ mutationFn: (roleId: string) => communityService.setDefaultRole(id, roleId), onSuccess: refresh }),
-    reorder: useMutation({ mutationFn: (items: import('../types').CommunityRolePositionItem[]) => communityService.reorderRoles(id, items), onSuccess: refresh }),
     updatePermissions: useMutation({ mutationFn: ({ roleId, codes }: { roleId: string; codes: string[] }) => communityService.updateRolePermissions(id, roleId, codes), onSuccess: refresh }),
   }
 }
