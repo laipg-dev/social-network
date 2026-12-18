@@ -1,0 +1,27 @@
+**/bin/
+**/obj/
+**/.vs/
+**/.git
+**/.gitignore
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.user
+**/secrets.json
+**/*.pfx
+**/*.pem
+**/*.key
+# Dev-only settings with local placeholder secrets; Production never loads them
+**/appsettings.Development.json
+**/Properties/launchSettings.json
+**/private-storage/
+tests/
+tools/
+*.md
+*.http
+**/*.http
+*.postman_*.json
+*.ps1
+Dockerfile
+.dockerignore
