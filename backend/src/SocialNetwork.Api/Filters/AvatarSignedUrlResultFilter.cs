@@ -18,7 +18,9 @@ public sealed partial class AvatarSignedUrlResultFilter(
         "CommunityMemberResponse.AvatarUrl",
         "RoomMemberResponse.AvatarUrl",
         "PostResponse.AuthorAvatarUrl",
-        "CommunityResponse.OwnerAvatarUrl"
+        "CommunityResponse.OwnerAvatarUrl",
+        "CommunityResponse.AvatarUrl",
+        "CommunityResponse.CoverUrl"
     };
 
     public async Task OnResultExecutionAsync(ResultExecutingContext context, ResultExecutionDelegate next)
@@ -60,7 +62,7 @@ public sealed partial class AvatarSignedUrlResultFilter(
             var current = property.GetValue(value);
             if (property.PropertyType == typeof(string) && current is string candidate
                 && ProfileAvatarProperties.Contains($"{type.Name}.{property.Name}")
-                && AvatarKeyRegex().IsMatch(candidate))
+                && StorageImageKeyRegex().IsMatch(candidate))
             {
                 if (!cache.TryGetValue(candidate, out var signedUrl))
                 {
@@ -86,6 +88,6 @@ public sealed partial class AvatarSignedUrlResultFilter(
         }
     }
 
-    [GeneratedRegex("^avatars/[0-9a-fA-F]{32}$", RegexOptions.CultureInvariant)]
-    private static partial Regex AvatarKeyRegex();
+    [GeneratedRegex("^(avatars|covers)/[0-9a-fA-F]{32}$", RegexOptions.CultureInvariant)]
+    private static partial Regex StorageImageKeyRegex();
 }

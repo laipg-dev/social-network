@@ -5,7 +5,7 @@ import { buildCreatePostFormData } from '../createPostFormData'
 
 export const postService = {
   create: (input: CreatePostInput) => {
-    const data = buildCreatePostFormData(input.content, input.visibility, input.images)
+    const data = buildCreatePostFormData(input.content, input.visibility, input.images, input.communityId)
     return apiClient.post<Post>('/api/posts', data).then(response => response.data)
   },
   update: (id: string, input: UpdatePostInput) =>

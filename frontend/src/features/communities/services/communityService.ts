@@ -10,7 +10,15 @@ export const communityService = {
   join: (id: string) => apiClient.post<CommunityMember>(`/api/communities/${encodeURIComponent(id)}/members/join`).then(r => r.data),
   leave: (id: string) => apiClient.delete<void>(`/api/communities/${encodeURIComponent(id)}/members/me`).then(r => r.data),
   create: (body: CommunityForm) => apiClient.post<Community>('/api/communities', body).then(r => r.data),
+  createWithMedia: (body: CommunityForm, avatar?: File, cover?: File) => {
+    const data = buildCommunityFormData(body, avatar, cover)
+    return apiClient.post<Community>('/api/communities/with-media', data).then(r => r.data)
+  },
   update: (id: string, body: CommunityForm) => apiClient.put<Community>(`/api/communities/${encodeURIComponent(id)}`, body).then(r => r.data),
+  updateWithMedia: (id: string, body: CommunityForm, avatar?: File, cover?: File) => {
+    const data = buildCommunityFormData(body, avatar, cover)
+    return apiClient.put<Community>(`/api/communities/${encodeURIComponent(id)}/with-media`, data).then(r => r.data)
+  },
   updateStatus: (id: string, status: string) => apiClient.patch<Community>(`/api/communities/${encodeURIComponent(id)}/status`, { status }).then(r => r.data),
   delete: (id: string) => apiClient.delete<void>(`/api/communities/${encodeURIComponent(id)}`),
   members: (id: string, status: string, page: number) => apiClient.get<CommunityMemberPage>(`/api/communities/${encodeURIComponent(id)}/members`, { params: { status: status || undefined, page, pageSize: 10 } }).then(r => r.data),
@@ -28,4 +36,14 @@ export const communityService = {
   ban: (id: string, userId: string) => apiClient.post<CommunityBan>(`/api/communities/${encodeURIComponent(id)}/bans/${encodeURIComponent(userId)}`, { reason: null, expiresAt: null }).then(r => r.data),
   unban: (id: string, userId: string) => apiClient.delete<void>(`/api/communities/${encodeURIComponent(id)}/bans/${encodeURIComponent(userId)}`),
   bans: (id: string, page: number) => apiClient.get<CommunityBanPage>(`/api/communities/${encodeURIComponent(id)}/bans`, { params: { page, pageSize: 10 } }).then(r => r.data),
+}
+
+function buildCommunityFormData(body: CommunityForm, avatar?: File, cover?: File) {
+  const data = new FormData()
+  data.append('Name', body.name)
+  data.append('Description', body.description)
+  data.append('IsPublic', String(body.isPublic))
+  if (avatar) data.append('Avatar', avatar)
+  if (cover) data.append('Cover', cover)
+  return data
 }

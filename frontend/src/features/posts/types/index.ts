@@ -7,6 +7,7 @@ export interface CreatePostInput {
   content: string
   visibility: string
   images: File[]
+  communityId?: string
 }
 
 export interface UpdatePostInput {
@@ -21,4 +22,5 @@ export interface PostFormInput {
   visibility: string
   images: File[]
   removeMediaIds: string[]
+  communityId?: string
 }

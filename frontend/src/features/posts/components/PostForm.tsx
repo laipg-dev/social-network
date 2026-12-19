@@ -9,8 +9,9 @@ import { appendImagesWithinLimit, filterSupportedImages, MAX_POST_IMAGES, remove
 
 const acceptedTypes = 'image/jpeg,image/png,image/webp,image/gif'
 
-export function PostForm({ initialPost, busy, submitLabel, onCancel, onSubmit }: {
+export function PostForm({ initialPost, communityId, busy, submitLabel, onCancel, onSubmit }: {
   initialPost?: Post
+  communityId?: string
   busy: boolean
   submitLabel: string
   onCancel: () => void
@@ -82,7 +83,7 @@ export function PostForm({ initialPost, busy, submitLabel, onCancel, onSubmit }:
       return
     }
     if (removedMediaIds.length > 0 && !window.confirm(`Remove ${removedMediaIds.length} existing image${removedMediaIds.length === 1 ? '' : 's'} when you save?`)) return
-    try { await onSubmit({ content, visibility, images, removeMediaIds: removedMediaIds }) } catch (failure) { setError(ApiFailureMessage(failure)) }
+    try { await onSubmit({ content, visibility, images, removeMediaIds: removedMediaIds, communityId }) } catch (failure) { setError(ApiFailureMessage(failure)) }
   }
 
   return <form className="space-y-4" onSubmit={event => void submit(event)}>
