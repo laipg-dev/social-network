@@ -82,7 +82,7 @@ public sealed class NotificationAuthorizationTests
     }
 
     [Fact]
-    public async Task PrivateRoomGrantIsRequiredUnlessExistingManagementPermissionApplies()
+    public async Task PrivateRoomGrantIsRequiredEvenForRoomManagers()
     {
         await using var fx = await Fixture.CreateAsync(isPublicRoom: false, grant: true);
         Assert.Equal(new[] { fx.Notification.Id }, (await fx.GetAsync()).Ids);
@@ -104,7 +104,10 @@ public sealed class NotificationAuthorizationTests
         fx.Db.AddRange(permission, role, memberRole, rolePermission);
         await fx.Db.SaveChangesAsync();
 
-        Assert.Equal(new[] { fx.Notification.Id }, (await fx.GetAsync()).Ids);
+        var managerFeed = await fx.GetAsync();
+        Assert.Empty(managerFeed.Ids);
+        Assert.Equal(0, managerFeed.UnreadCount);
+        Assert.Equal(0, managerFeed.TotalCount);
     }
 
     [Fact]

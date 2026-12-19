@@ -1327,7 +1327,7 @@ public sealed class CommunityBanMessageConcurrencyTests
         var rejectedDb = fx.Context("after-unban");
         var rejected = new RoomMessageService(rejectedDb, new IntegrationAuthorization(fx.Options("after-unban-auth"), null),
             new RealtimeEventPublisher(rejectedDb, new NoopCoordinator()), new NoopStorage());
-        await Assert.ThrowsAsync<ForbiddenException>(() => rejected.CreateAsync(data.Member, data.Room, new("still not rejoined"), [], default));
+        await Assert.ThrowsAsync<NotFoundException>(() => rejected.CreateAsync(data.Member, data.Room, new("still not rejoined"), [], default));
         await using (var rejoin = fx.Context("rejoin"))
         {
             var member = await rejoin.CommunityMembers.SingleAsync(x => x.CommunityId == data.Community && x.UserId == data.Member);
@@ -1362,10 +1362,11 @@ public sealed class CommunityBanMessageConcurrencyTests
         await using var check = fx.Context("unban-check");
         Assert.Equal(CommunityMemberStatus.Left, await check.CommunityMembers.Where(x => x.CommunityId == data.Community && x.UserId == data.Member).Select(x => x.Status).SingleAsync());
         Assert.NotNull(await check.RoomMessages.Where(x => x.Id == original.Id).Select(x => x.QuarantinedAt).SingleAsync());
+        Assert.True(await check.Rooms.AnyAsync(x => x.Id == data.Room));
         var createDb = fx.Context("unban-create");
         var create = new RoomMessageService(createDb, new IntegrationAuthorization(fx.Options("unban-create-auth"), null),
             new RealtimeEventPublisher(createDb, new NoopCoordinator()), new NoopStorage());
-        await Assert.ThrowsAsync<ForbiddenException>(() => create.CreateAsync(data.Member, data.Room, new("still left"), [], default));
+        await Assert.ThrowsAsync<NotFoundException>(() => create.CreateAsync(data.Member, data.Room, new("still left"), [], default));
     }
 
     [PostgreSqlFact]

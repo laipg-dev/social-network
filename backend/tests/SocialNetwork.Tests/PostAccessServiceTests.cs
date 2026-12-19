@@ -65,21 +65,153 @@ public sealed class PostAccessServiceTests
     }
 
     [Fact]
-    public async Task PublicCommunityPostIsVisibleToGuestAndRepositoryResultsMatchAccess()
+    public async Task HomeAndCommunityFeedsOnlyIncludePostsFromTheirRequestedScope()
     {
         await using var db = CreateDb();
         var owner = new User { Username = "owner", Email = "owner@example.test" };
         var author = new User { Username = "author", Email = "author@example.test" };
-        var community = new Community { Owner = owner, OwnerId = owner.Id, Name = "Public", Slug = "public", IsPublic = true };
-        var post = new Post { Author = author, AuthorId = author.Id, Community = community, CommunityId = community.Id, Visibility = "PUBLIC" };
-        db.AddRange(owner, author, community, post);
+        var firstCommunity = new Community { Owner = owner, OwnerId = owner.Id, Name = "First", Slug = "first", IsPublic = true };
+        var secondCommunity = new Community { Owner = owner, OwnerId = owner.Id, Name = "Second", Slug = "second", IsPublic = true };
+        var personalPost = new Post { Author = author, AuthorId = author.Id, Content = "personal", Visibility = "PUBLIC" };
+        var firstCommunityPost = new Post
+        {
+            Author = author,
+            AuthorId = author.Id,
+            Community = firstCommunity,
+            CommunityId = firstCommunity.Id,
+            Content = "first community",
+            Visibility = "PUBLIC"
+        };
+        var secondCommunityPost = new Post
+        {
+            Author = author,
+            AuthorId = author.Id,
+            Community = secondCommunity,
+            CommunityId = secondCommunity.Id,
+            Content = "second community",
+            Visibility = "PUBLIC"
+        };
+        db.AddRange(owner, author, firstCommunity, secondCommunity, personalPost, firstCommunityPost, secondCommunityPost);
         await db.SaveChangesAsync();
 
-        await new PostAccessService(db).EnsureCanViewAsync(post.Id, null, default);
         var repository = new PostRepository(db);
-        var page = await repository.GetPageAsync(null, 1, 20, null);
-        Assert.Contains(page, item => item.Id == post.Id);
-        Assert.Equal(1, await repository.CountAsync(null, null));
+        var service = new PostService(repository, new PostAccessService(db), null!);
+
+        var homeFeed = await service.GetPageAsync(null, 1, 20, null);
+        Assert.Equal(new[] { personalPost.Id }, homeFeed.Items.Select(item => item.Id));
+        Assert.Equal(1, homeFeed.TotalCount);
+
+        var firstFeed = await service.GetPageAsync(firstCommunity.Id, 1, 20, null);
+        Assert.Equal(new[] { firstCommunityPost.Id }, firstFeed.Items.Select(item => item.Id));
+        Assert.Equal(1, firstFeed.TotalCount);
+
+        var secondFeed = await service.GetPageAsync(secondCommunity.Id, 1, 20, null);
+        Assert.Equal(new[] { secondCommunityPost.Id }, secondFeed.Items.Select(item => item.Id));
+        Assert.Equal(1, secondFeed.TotalCount);
+    }
+
+    [Fact]
+    public async Task HomeFeedPreservesPersonalVisibilityFriendshipAndBlockRules()
+    {
+        await using var db = CreateDb();
+        var author = new User { Username = "feed-author", Email = "feed-author@example.test" };
+        var friend = new User { Username = "feed-friend", Email = "feed-friend@example.test" };
+        var blockedViewer = new User { Username = "feed-blocked", Email = "feed-blocked@example.test" };
+        var publicPost = new Post { Author = author, AuthorId = author.Id, Content = "public", Visibility = "PUBLIC" };
+        var friendsPost = new Post { Author = author, AuthorId = author.Id, Content = "friends", Visibility = "FRIENDS" };
+        var privatePost = new Post { Author = author, AuthorId = author.Id, Content = "private", Visibility = "PRIVATE" };
+        db.AddRange(author, friend, blockedViewer, publicPost, friendsPost, privatePost);
+        db.FriendRequests.Add(new FriendRequest
+        {
+            Sender = author,
+            SenderId = author.Id,
+            Receiver = friend,
+            ReceiverId = friend.Id,
+            Status = "ACCEPTED"
+        });
+        db.UserBlocks.Add(new UserBlock { BlockerId = blockedViewer.Id, BlockedId = author.Id });
+        await db.SaveChangesAsync();
+
+        var service = new PostService(new PostRepository(db), new PostAccessService(db), null!);
+
+        var friendFeed = await service.GetPageAsync(null, 1, 20, friend.Id);
+        Assert.Equal(new[] { friendsPost.Id, publicPost.Id }, friendFeed.Items.Select(item => item.Id));
+        Assert.Equal(2, friendFeed.TotalCount);
+
+        var blockedFeed = await service.GetPageAsync(null, 1, 20, blockedViewer.Id);
+        Assert.Empty(blockedFeed.Items);
+        Assert.Equal(0, blockedFeed.TotalCount);
+
+        var authorFeed = await service.GetPageAsync(null, 1, 20, author.Id);
+        Assert.Equal(3, authorFeed.Items.Count);
+        Assert.Equal(3, authorFeed.TotalCount);
+    }
+
+    [Fact]
+    public async Task CommunityFeedPreservesPrivateMembershipAndBanRules()
+    {
+        await using var db = CreateDb();
+        var owner = new User { Username = "community-owner", Email = "community-owner@example.test" };
+        var author = new User { Username = "community-author", Email = "community-author@example.test" };
+        var viewer = new User { Username = "community-viewer", Email = "community-viewer@example.test" };
+        var publicCommunity = new Community { Owner = owner, OwnerId = owner.Id, Name = "Public", Slug = "public", IsPublic = true };
+        var privateCommunity = new Community { Owner = owner, OwnerId = owner.Id, Name = "Private", Slug = "private", IsPublic = false };
+        var publicPost = new Post
+        {
+            Author = author,
+            AuthorId = author.Id,
+            Community = publicCommunity,
+            CommunityId = publicCommunity.Id,
+            Visibility = "PUBLIC"
+        };
+        var privatePost = new Post
+        {
+            Author = author,
+            AuthorId = author.Id,
+            Community = privateCommunity,
+            CommunityId = privateCommunity.Id,
+            Visibility = "PUBLIC"
+        };
+        db.AddRange(owner, author, viewer, publicCommunity, privateCommunity, publicPost, privatePost);
+        await db.SaveChangesAsync();
+
+        var service = new PostService(new PostRepository(db), new PostAccessService(db), null!);
+        var publicFeed = await service.GetPageAsync(publicCommunity.Id, 1, 20, viewer.Id);
+        Assert.Equal(new[] { publicPost.Id }, publicFeed.Items.Select(item => item.Id));
+        Assert.Equal(1, publicFeed.TotalCount);
+
+        var deniedPrivateFeed = await service.GetPageAsync(privateCommunity.Id, 1, 20, viewer.Id);
+        Assert.Empty(deniedPrivateFeed.Items);
+        Assert.Equal(0, deniedPrivateFeed.TotalCount);
+
+        db.CommunityMembers.Add(new CommunityMember
+        {
+            Community = privateCommunity,
+            CommunityId = privateCommunity.Id,
+            User = viewer,
+            UserId = viewer.Id,
+            Status = "ACTIVE"
+        });
+        await db.SaveChangesAsync();
+
+        var memberPrivateFeed = await service.GetPageAsync(privateCommunity.Id, 1, 20, viewer.Id);
+        Assert.Equal(new[] { privatePost.Id }, memberPrivateFeed.Items.Select(item => item.Id));
+        Assert.Equal(1, memberPrivateFeed.TotalCount);
+
+        db.CommunityBans.Add(new CommunityBan
+        {
+            Community = privateCommunity,
+            CommunityId = privateCommunity.Id,
+            User = viewer,
+            UserId = viewer.Id,
+            BannedBy = owner,
+            BannedById = owner.Id
+        });
+        await db.SaveChangesAsync();
+
+        var bannedPrivateFeed = await service.GetPageAsync(privateCommunity.Id, 1, 20, viewer.Id);
+        Assert.Empty(bannedPrivateFeed.Items);
+        Assert.Equal(0, bannedPrivateFeed.TotalCount);
     }
 
     [Fact]

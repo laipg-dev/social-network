@@ -18,7 +18,8 @@ export function PostForm({ initialPost, communityId, busy, submitLabel, onCancel
   onSubmit: (input: PostFormInput) => Promise<void>
 }) {
   const [content, setContent] = useState(initialPost?.content ?? '')
-  const [visibility, setVisibility] = useState(initialPost?.visibility ?? 'PUBLIC')
+  const isCommunityPost = Boolean(communityId || initialPost?.communityId)
+  const [visibility, setVisibility] = useState(isCommunityPost ? 'PUBLIC' : initialPost?.visibility ?? 'PUBLIC')
   const [images, setImages] = useState<File[]>([])
   const [removedMediaIds, setRemovedMediaIds] = useState<string[]>([])
   const [previews, setPreviews] = useState<string[]>([])
@@ -83,13 +84,13 @@ export function PostForm({ initialPost, communityId, busy, submitLabel, onCancel
       return
     }
     if (removedMediaIds.length > 0 && !window.confirm(`Remove ${removedMediaIds.length} existing image${removedMediaIds.length === 1 ? '' : 's'} when you save?`)) return
-    try { await onSubmit({ content, visibility, images, removeMediaIds: removedMediaIds, communityId }) } catch (failure) { setError(ApiFailureMessage(failure)) }
+    try { await onSubmit({ content, visibility: isCommunityPost ? 'PUBLIC' : visibility, images, removeMediaIds: removedMediaIds, communityId }) } catch (failure) { setError(ApiFailureMessage(failure)) }
   }
 
   return <form className="space-y-4" onSubmit={event => void submit(event)}>
     <div><label htmlFor="post-content" className="mb-1.5 block text-sm font-medium">What would you like to share?</label><Textarea id="post-content" value={content} maxLength={10000} onChange={event => setContent(event.target.value)} placeholder="Share an update with your community…" autoFocus disabled={busy}/><div className="mt-1 text-right text-xs text-muted-foreground">{content.length}/10,000</div></div>
     <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-      <div><label htmlFor="post-visibility" className="mb-1.5 block text-sm font-medium">Who can see this?</label><select id="post-visibility" value={visibility} onChange={event => setVisibility(event.target.value)} disabled={busy} className="h-11 w-full rounded-xl border border-border bg-white px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"><option value="PUBLIC">Public</option><option value="FRIENDS">Friends</option><option value="PRIVATE">Only me</option></select></div>
+      {!isCommunityPost && <div><label htmlFor="post-visibility" className="mb-1.5 block text-sm font-medium">Who can see this?</label><select id="post-visibility" value={visibility} onChange={event => setVisibility(event.target.value)} disabled={busy} className="h-11 w-full rounded-xl border border-border bg-white px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"><option value="PUBLIC">Public</option><option value="FRIENDS">Friends</option><option value="PRIVATE">Only me</option></select></div>}
       <label className="inline-flex h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border px-3 text-sm font-medium hover:bg-secondary focus-within:ring-2 focus-within:ring-ring"><ImagePlus size={17}/>Add images<input type="file" multiple accept={acceptedTypes} className="sr-only" disabled={busy} onChange={addImages}/></label>
     </div>
     {initialPost && <section aria-label="Existing post images" className="space-y-2"><h3 className="text-sm font-medium">Existing images</h3>{existingMedia.length ? <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{existingMedia.map(media => <div key={media.id} className={`overflow-hidden rounded-xl border ${removedMediaIds.includes(media.id) ? 'border-rose-300 opacity-50' : 'border-border'}`}><PostMediaImage postId={initialPost.id} media={media} alt="Existing post attachment" className="h-32"/>{removedMediaIds.includes(media.id) ? <div className="flex flex-col items-center gap-2 p-2"><p className="text-xs text-rose-700">Will be removed on save</p><Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setRemovedMediaIds(current => current.filter(id => id !== media.id))}>Keep image</Button></div> : <div className="flex justify-center p-2"><Button type="button" size="icon" variant="outline" aria-label="Remove image" title="Remove image" disabled={busy} className="size-8 bg-white" onClick={() => setRemovedMediaIds(current => [...current, media.id])}><X size={15}/></Button></div>}</div>)}</div> : <p className="text-xs text-muted-foreground">This post has no images.</p>}</section>}

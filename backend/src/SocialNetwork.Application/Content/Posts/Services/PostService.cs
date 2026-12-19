@@ -28,7 +28,7 @@ public class PostService : IPostService
     {
         if (string.IsNullOrWhiteSpace(request.Content) && !hasMedia)
             throw new ValidationException(new Dictionary<string, string[]> { ["content"] = ["Post content cannot be empty."] });
-        var visibility = NormalizeVisibility(request.Visibility);
+        var visibility = request.CommunityId.HasValue ? "PUBLIC" : NormalizeVisibility(request.Visibility);
         var post = new Post
         {
             AuthorId = authorId,
@@ -116,7 +116,7 @@ public class PostService : IPostService
                 EnsureAuthor(updated, authorId);
                 await EnsureCommunityWriterAsync(communityId, authorId, token);
                 updated.Content = request.Content;
-                updated.Visibility = NormalizeVisibility(request.Visibility);
+                updated.Visibility = "PUBLIC";
                 updated.UpdatedAt = DateTime.UtcNow;
                 await _postRepository.SaveChangesAsync(token);
             }, cancellationToken);
@@ -181,7 +181,7 @@ public class PostService : IPostService
     {
         Id = post.Id,
         Content = post.Content,
-        Visibility = post.Visibility,
+        Visibility = post.CommunityId.HasValue ? "PUBLIC" : post.Visibility,
         CreatedAt = post.CreatedAt,
         UpdatedAt = post.UpdatedAt,
         AuthorId = post.AuthorId,

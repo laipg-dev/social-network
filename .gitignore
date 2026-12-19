@@ -24,4 +24,7 @@ Thumbs.db
 **/uploads/
 **/private-storage/
 
+# Local runtime logs
+backend-realtime.log
+
 .agent/
