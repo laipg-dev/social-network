@@ -6,7 +6,7 @@ import { getRealtimeAccessToken } from '@/features/auth/services/session'
 import { roomKeys } from './useRooms'
 import { roomService } from '../services/roomService'
 import type { RoomMessagePages } from '../utils/messageReactions'
-import { removeMessageFromPages, replaceMessageInPages, updateMessageReactionInPages, upsertMessageInPages } from '../utils/messageReactions'
+import { isNewerReactionRevision, removeMessageFromPages, replaceMessageInPages, updateMessageReactionSnapshotInPages, upsertMessageInPages } from '../utils/messageReactions'
 import type { RoomMessage } from '../types'
 
 type RoomEvent = {
@@ -33,6 +33,32 @@ function readRoomEvent(value: unknown): RoomEvent | null {
   return event
 }
 
+function readReactionCounts(value: unknown): Record<string, number> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const counts: Record<string, number> = {}
+  for (const [type, count] of Object.entries(value)) {
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) return null
+    counts[type] = count
+  }
+  return counts
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isReactionMutationVariables(value: unknown): value is { messageId: string; nextType: string | null } {
+  return isRecord(value)
+    && typeof value.messageId === 'string'
+    && (value.nextType === null || typeof value.nextType === 'string')
+}
+
+function isReactionMutationContext(value: unknown): value is { hadCachedMessage: boolean; previousMyReaction: string | null } {
+  return isRecord(value)
+    && typeof value.hadCachedMessage === 'boolean'
+    && (value.previousMyReaction === null || typeof value.previousMyReaction === 'string')
+}
+
 function readCreatedMessage(event: RoomEvent): RoomMessage | null {
   const payload = event.payload
   const id = asString(payload?.id)
@@ -41,12 +67,16 @@ function readCreatedMessage(event: RoomEvent): RoomMessage | null {
   const content = payload?.content
   const replyToMessageId = payload?.replyToMessageId
   const replyToContent = payload?.replyToContent
+  const senderName = asString(payload?.senderName)
+  const replyToSenderName = asString(payload?.replyToSenderName)
   const attachmentIds = payload?.attachmentIds
   const reactions = payload?.reactions
   if (!id || !senderId || !createdAt
+    || !senderName?.trim()
     || (content !== null && typeof content !== 'string')
     || (replyToMessageId !== null && typeof replyToMessageId !== 'string')
     || (replyToContent !== null && typeof replyToContent !== 'string')
+    || (typeof replyToMessageId === 'string' && !replyToSenderName?.trim())
     || !Array.isArray(attachmentIds)) return null
   const parsedAttachments = attachmentIds.filter((item): item is string => typeof item === 'string')
   if (parsedAttachments.length !== attachmentIds.length || !reactions || typeof reactions !== 'object' || Array.isArray(reactions)) return null
@@ -59,9 +89,12 @@ function readCreatedMessage(event: RoomEvent): RoomMessage | null {
     id,
     roomId: event.scopeId!,
     senderId,
+    senderName,
     content,
     replyToMessageId,
     replyToContent,
+    replyToSenderName,
+    replyToHasAttachments: payload?.replyToHasAttachments === true,
     createdAt,
     updatedAt: asString(payload?.updatedAt),
     reactions: parsedReactions,
@@ -82,6 +115,7 @@ export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId:
     let retryDelay = 1000
     let reactionFetchVersion = 0
     const reactionFetchVersions = new Map<string, number>()
+    const reactionRevisions = new Map<string, string>()
     const handledEventIds = new Set<string>()
     const connection = createRealtimeConnection({ getAccessToken: getRealtimeAccessToken })
     const invalidateMessages = () => void client.invalidateQueries({ queryKey: roomKeys.messages(roomId) })
@@ -114,7 +148,7 @@ export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId:
         if (client.getQueryData<RoomMessagePages>(key))
           client.setQueryData<RoomMessagePages>(key, old => upsertMessageInPages(old, message))
         else invalidateMessages()
-      } else if (senderId?.toLowerCase() !== currentUserId?.toLowerCase()) {
+      } else {
         const messageId = asString(event.payload?.id)
         if (!messageId) { invalidateMessages(); return }
         void roomService.getMessage(roomId, messageId).then(created => {
@@ -123,8 +157,6 @@ export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId:
             client.setQueryData<RoomMessagePages>(key, old => upsertMessageInPages(old, created))
           else invalidateMessages()
         }).catch(invalidateMessages)
-      } else {
-        invalidateMessages()
       }
       if (senderId?.toLowerCase() !== currentUserId?.toLowerCase()) updateUnreadCount(count => count + 1)
     }
@@ -160,6 +192,18 @@ export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId:
       const id = asString(event.payload?.id)
       if (!id) { invalidateRelated(); return }
       client.setQueryData<RoomMessagePages>(roomKeys.messages(roomId), old => removeMessageFromPages(old, id))
+      client.setQueryData<RoomMessagePages>(roomKeys.messages(roomId), old => {
+        const remaining = removeMessageFromPages(old, id)
+        return remaining ? {
+          ...remaining,
+          pages: remaining.pages.map(page => ({
+            ...page,
+            items: page.items.map(message => message.replyToMessageId === id
+              ? { ...message, replyToContent: null, replyToSenderName: null, replyToHasAttachments: false }
+              : message),
+          })),
+        } : remaining
+      })
       void Promise.all([client.invalidateQueries({ queryKey: roomKeys.pins(roomId) }), client.invalidateQueries({ queryKey: roomKeys.unread(roomId) })])
     }
     const onReactionUpdated = (raw: unknown) => {
@@ -171,16 +215,41 @@ export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId:
       if (!messageId || !actorId || (rawType !== null && typeof rawType !== 'string')) { invalidateMessages(); return }
 
       const type = typeof rawType === 'string' ? rawType.toUpperCase() : null
-      const version = ++reactionFetchVersion
-      reactionFetchVersions.set(messageId, version)
-      if (reactionFetchVersions.size > 500) reactionFetchVersions.delete(reactionFetchVersions.keys().next().value!)
-
-      if (currentUserId && actorId.toLowerCase() === currentUserId.toLowerCase()) {
+      const reactionCounts = readReactionCounts(event.payload?.reactions)
+      const revision = asString(event.payload?.revision)
+      if (reactionCounts && revision) {
+        if (!isNewerReactionRevision(reactionRevisions.get(messageId), revision)) return
+        reactionRevisions.set(messageId, revision)
+        const cached = client.getQueryData<RoomMessagePages>(roomKeys.messages(roomId))
+        if (!cached?.pages.some(page => page.items.some(message => message.id === messageId))) return
+        const pendingReaction = client.getMutationCache()
+          .findAll({ mutationKey: roomKeys.reactionMutation(roomId) })
+          .find(mutation => {
+            if (mutation.state.status !== 'pending' || !isReactionMutationVariables(mutation.state.variables)) return false
+            return mutation.state.variables.messageId === messageId
+          })
+        const pendingVariables = pendingReaction && isReactionMutationVariables(pendingReaction.state.variables)
+          ? pendingReaction.state.variables
+          : null
+        const pendingContext = pendingReaction && isReactionMutationContext(pendingReaction.state.context)
+          ? pendingReaction.state.context
+          : null
+        const pendingLocalReaction = pendingVariables && pendingContext
+          && pendingContext.hadCachedMessage === true
+          ? {
+            previousType: pendingContext.previousMyReaction,
+            nextType: pendingVariables.nextType,
+          }
+          : undefined
         client.setQueryData<RoomMessagePages>(roomKeys.messages(roomId), old =>
-          updateMessageReactionInPages(old, messageId, type))
+          updateMessageReactionSnapshotInPages(old, messageId, actorId, currentUserId, type, reactionCounts, pendingLocalReaction))
         return
       }
 
+      // Older outbox rows may predate aggregate snapshots. Refresh only the affected message.
+      const version = ++reactionFetchVersion
+      reactionFetchVersions.set(messageId, version)
+      if (reactionFetchVersions.size > 500) reactionFetchVersions.delete(reactionFetchVersions.keys().next().value!)
       const cached = client.getQueryData<RoomMessagePages>(roomKeys.messages(roomId))
       if (!cached?.pages.some(page => page.items.some(message => message.id === messageId))) return
       void roomService.getMessage(roomId, messageId).then(message => {
@@ -253,7 +322,12 @@ export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId:
       retryDelay = Math.min(retryDelay * 2, 30_000)
     }
     connection.onreconnecting(() => { if (active) { subscribed = false; setStatus('reconnecting') } })
-    connection.onreconnected(() => { if (active) { setStatus('connected'); void subscribe() } })
+    connection.onreconnected(() => {
+      if (!active) return
+      setStatus('connected')
+      void client.invalidateQueries({ queryKey: roomKeys.messages(roomId) })
+      void subscribe()
+    })
     connection.onclose(() => { if (active) { subscribed = false; setStatus('disconnected'); scheduleRestart() } })
     setStatus('connecting')
     void (async () => {

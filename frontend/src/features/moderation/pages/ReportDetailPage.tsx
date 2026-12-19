@@ -33,7 +33,7 @@ export function ReportDetailPage() {
   }
   const openDialog = (kind: 'status' | 'action', value: string) => { setReason(''); setDialog({ kind, value, title: `${kind === 'status' ? 'Set report to' : 'Confirm'} ${value.replace('_', ' ').toLowerCase()}` }) }
   const error = [mutations.assign.error, mutations.status.error, mutations.note.error, mutations.action.error].find(Boolean)
-  const canQuarantine = ['POST', 'COMMENT', 'ROOM_MESSAGE'].includes(report.targetType)
+  const canQuarantine = ['POST', 'COMMENT'].includes(report.targetType)
   return <div className="mx-auto max-w-3xl space-y-5">
     <Link to="/moderation/reports" className="inline-flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground"><ArrowLeft size={16}/>Back to report queue</Link>
     <header><p className="text-sm font-medium text-primary">Report review</p><h1 className="mt-1 text-2xl font-semibold tracking-tight">{report.targetType.replace('_', ' ')} report <Badge className="ml-2">{report.status.replace('_', ' ')}</Badge></h1><p className="mt-2 text-sm text-muted-foreground">Submitted {new Date(report.createdAt).toLocaleString()} · Report {report.id}</p></header>

@@ -96,12 +96,14 @@ public sealed class RoomMessageDbCommandCapture(RoomMessageDbCommandCapture? pre
     {
         Interlocked.Increment(ref commandCount);
         Interlocked.Add(ref commandDurationTicks, duration.Ticks);
+        previous?.RecordCommand(duration);
     }
 
     internal void RecordConnectionOpen(TimeSpan duration)
     {
         Interlocked.Increment(ref connectionOpenCount);
         Interlocked.Add(ref connectionOpenDurationTicks, duration.Ticks);
+        previous?.RecordConnectionOpen(duration);
     }
 
     public RoomMessageDbCommandCaptureSnapshot Snapshot() => new(

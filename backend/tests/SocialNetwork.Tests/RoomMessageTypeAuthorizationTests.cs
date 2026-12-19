@@ -32,7 +32,11 @@ public sealed class RoomMessageTypeAuthorizationTests
             default);
 
         Assert.Equal("hello", sent.Content);
+        Assert.Equal("member", sent.SenderName);
         Assert.Single(fixture.Db.RoomMessages);
+        var createdEvent = Assert.Single(fixture.Realtime.Deliveries);
+        Assert.Equal("MessageCreated", createdEvent.Event.EventType);
+        Assert.Equal("member", createdEvent.Event.Payload["senderName"]);
     }
 
     [Fact]
@@ -63,6 +67,112 @@ public sealed class RoomMessageTypeAuthorizationTests
             [],
             default));
         Assert.Empty(fixture.Db.RoomMessages);
+    }
+
+    [Fact]
+    public async Task VisibleRoomMemberWithoutMessageSendCanReact()
+    {
+        await using var fixture = await Fixture.CreateAsync(RoomType.Text, isPublic: true);
+        var access = await new CommunityAuthorizationService(fixture.Db)
+            .GetRoomAccessAsync(fixture.Room.Id, fixture.Member.Id);
+        var message = new RoomMessage
+        {
+            RoomId = fixture.Room.Id,
+            SenderId = fixture.Member.Id,
+            Content = "reactable"
+        };
+        fixture.Db.RoomMessages.Add(message);
+        await fixture.Db.SaveChangesAsync();
+
+        Assert.True(access.CanView);
+        Assert.DoesNotContain(CommunityPermissions.MessageSend, access.Permissions);
+        await fixture.Service.SetReactionAsync(fixture.Member.Id, message.Id, "LIKE", default);
+
+        var reaction = await fixture.Db.RoomMessageReactions.SingleAsync();
+        Assert.Equal(message.Id, reaction.MessageId);
+        Assert.Equal(fixture.Member.Id, reaction.UserId);
+        Assert.Equal("LIKE", reaction.Type);
+    }
+
+    [Fact]
+    public async Task MemberWithoutRoomAccessCannotReact()
+    {
+        await using var fixture = await Fixture.CreateAsync(RoomType.Text, isPublic: false);
+        var message = new RoomMessage
+        {
+            RoomId = fixture.Room.Id,
+            SenderId = fixture.Member.Id,
+            Content = "private"
+        };
+        fixture.Db.RoomMessages.Add(message);
+        await fixture.Db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            fixture.Service.SetReactionAsync(fixture.Member.Id, message.Id, "LIKE", default));
+        Assert.Empty(fixture.Db.RoomMessageReactions);
+    }
+
+    [Fact]
+    public async Task LikeChangeAndUnlikeEnqueueReactionSnapshotsForRoomRecipients()
+    {
+        await using var fixture = await Fixture.CreateAsync(RoomType.Text, isPublic: true);
+        var message = new RoomMessage
+        {
+            RoomId = fixture.Room.Id,
+            SenderId = fixture.Member.Id,
+            Content = "reactable"
+        };
+        fixture.Db.RoomMessages.Add(message);
+        await fixture.Db.SaveChangesAsync();
+
+        var observer = new User
+        {
+            Username = "observer",
+            Email = $"observer-{Guid.NewGuid():N}@test.invalid"
+        };
+        var outsider = new User
+        {
+            Username = "outsider",
+            Email = $"outsider-{Guid.NewGuid():N}@test.invalid"
+        };
+        var community = await fixture.Db.Communities.SingleAsync();
+        fixture.Db.AddRange(observer, outsider, new CommunityMember
+        {
+            CommunityId = community.Id,
+            UserId = observer.Id,
+            Status = CommunityMemberStatus.Active
+        });
+        await fixture.Db.SaveChangesAsync();
+
+        await fixture.Service.SetReactionAsync(fixture.Member.Id, message.Id, "LIKE", default);
+        await fixture.Service.SetReactionAsync(fixture.Member.Id, message.Id, "HEART", default);
+        await fixture.Service.SetReactionAsync(fixture.Member.Id, message.Id, null, default);
+        await fixture.Service.SetReactionAsync(fixture.Member.Id, message.Id, null, default);
+
+        var deliveries = fixture.Realtime.Deliveries;
+        Assert.Equal(3, deliveries.Count);
+        Assert.Equal(new[] { "LIKE", "HEART", null },
+            deliveries.Select(delivery => delivery.Event.Payload["type"] as string));
+        Assert.Equal(new Dictionary<string, int> { ["LIKE"] = 1 },
+            Assert.IsType<Dictionary<string, int>>(deliveries[0].Event.Payload["reactions"]));
+        Assert.Equal(new Dictionary<string, int> { ["HEART"] = 1 },
+            Assert.IsType<Dictionary<string, int>>(deliveries[1].Event.Payload["reactions"]));
+        Assert.Empty(Assert.IsType<Dictionary<string, int>>(deliveries[2].Event.Payload["reactions"]));
+
+        foreach (var delivery in deliveries)
+        {
+            Assert.True(delivery.IsDurable);
+            Assert.Equal("ReactionUpdated", delivery.Event.EventType);
+            Assert.Equal("ROOM", delivery.Event.ScopeType);
+            Assert.Equal(fixture.Room.Id.ToString(), delivery.Event.ScopeId);
+            Assert.Equal(message.Id, delivery.Event.Payload["messageId"]);
+            Assert.Equal(fixture.Member.Id, delivery.Event.Payload["userId"]);
+            Assert.Contains(fixture.Member.Id, delivery.RecipientUserIds);
+            Assert.Contains(observer.Id, delivery.RecipientUserIds);
+            Assert.Contains(fixture.Owner.Id, delivery.RecipientUserIds);
+            Assert.DoesNotContain(outsider.Id, delivery.RecipientUserIds);
+            Assert.Matches(@"^\d+$", Assert.IsType<string>(delivery.Event.Payload["revision"]));
+        }
     }
 
     [Fact]
@@ -165,25 +275,70 @@ public sealed class RoomMessageTypeAuthorizationTests
         Assert.Empty(fixture.Db.RoomMessages);
     }
 
+    [Fact]
+    public async Task RoomMentionsAndRepliesDoNotCreateMessageNotifications()
+    {
+        await using var fixture = await Fixture.CreateAsync(RoomType.Text, isPublic: true);
+        var target = new User
+        {
+            Username = "mentioned",
+            Email = $"mentioned-{Guid.NewGuid():N}@test.invalid"
+        };
+        var community = await fixture.Db.Communities.SingleAsync();
+        var membership = new CommunityMember
+        {
+            CommunityId = community.Id,
+            UserId = target.Id,
+            Status = CommunityMemberStatus.Active
+        };
+        var parent = new RoomMessage
+        {
+            RoomId = fixture.Room.Id,
+            SenderId = target.Id,
+            Content = "original message"
+        };
+        fixture.Db.AddRange(target, membership, parent);
+        await fixture.Db.SaveChangesAsync();
+
+        var reply = await fixture.Service.CreateAsync(
+            fixture.Member.Id,
+            fixture.Room.Id,
+            new("reply to @mentioned", parent.Id),
+            [],
+            default);
+
+        Assert.Equal("member", reply.SenderName);
+        Assert.Equal("mentioned", reply.ReplyToSenderName);
+        Assert.Equal("original message", reply.ReplyToContent);
+        Assert.Empty(fixture.Db.Notifications);
+        Assert.DoesNotContain(fixture.Db.RealtimeOutboxMessages,
+            item => item.EventType == "NotificationCreated");
+        Assert.Equal("MessageCreated", Assert.Single(fixture.Realtime.Deliveries).Event.EventType);
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
-        private Fixture(AppDbContext db, User member, Room room)
+        private Fixture(AppDbContext db, User owner, User member, Room room)
         {
             Db = db;
+            Owner = owner;
             Member = member;
             Room = room;
             Storage = new TestStorage();
+            Realtime = new TestRealtime();
             Service = new RoomMessageService(
                 db,
                 new CommunityAuthorizationService(db),
-                new TestRealtime(),
+                Realtime,
                 Storage);
         }
 
         public AppDbContext Db { get; }
+        public User Owner { get; }
         public User Member { get; }
         public Room Room { get; }
         public TestStorage Storage { get; }
+        public TestRealtime Realtime { get; }
         public RoomMessageService Service { get; }
 
         public static async Task<Fixture> CreateAsync(
@@ -290,7 +445,7 @@ public sealed class RoomMessageTypeAuthorizationTests
             }
 
             await db.SaveChangesAsync();
-            return new Fixture(db, member, room);
+            return new Fixture(db, owner, member, room);
         }
 
         public ValueTask DisposeAsync() => Db.DisposeAsync();
@@ -298,11 +453,16 @@ public sealed class RoomMessageTypeAuthorizationTests
 
     private sealed class TestRealtime : IRealtimeEventPublisher
     {
+        public List<RealtimeDelivery> Deliveries { get; } = [];
+
         public Task PublishTransientAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
 
-        public Task EnqueueDurableAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
+        public Task EnqueueDurableAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default)
+        {
+            Deliveries.Add(delivery);
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class TestStorage : IStorageService

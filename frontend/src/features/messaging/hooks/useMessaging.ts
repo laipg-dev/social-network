@@ -31,7 +31,12 @@ export function useSendMessage(id: string) {
   return useMutation({ mutationFn: (content: string) => messagingService.send(id, content), onSuccess: async message => {
       const key = messageKeys.history(id)
       client.setQueryData(key, (old: { pages: DirectMessagePage[]; pageParams: (string | null)[] } | undefined) => old ? { ...old, pages: old.pages.map((page, index) => index === 0 && !page.items.some(item => item.id === message.id) ? { ...page, items: [message, ...page.items] } : page) } : old)
-      await Promise.all([client.invalidateQueries({ queryKey: messageKeys.conversations() }), client.invalidateQueries({ queryKey: messageKeys.conversation(id) })])
+      const update = (item: ConversationSummary) => item.id === id
+        ? { ...item, lastMessage: message.content, lastMessageAt: message.createdAt }
+        : item
+      client.setQueryData<ConversationSummary[]>(messageKeys.conversations(), old =>
+        old?.map(update).sort((a, b) => Date.parse(b.lastMessageAt ?? '') - Date.parse(a.lastMessageAt ?? '')))
+      client.setQueryData<ConversationSummary>(messageKeys.conversation(id), old => old ? update(old) : old)
   } })
 }
 
@@ -56,6 +61,5 @@ export function useMarkConversationRead(conversationId: string) {
   return useMutation({ mutationFn: () => messagingService.markRead(conversationId), onSuccess: async () => {
     client.setQueryData(messageKeys.conversations(), (old: ConversationSummary[] | undefined) => old?.map(item => item.id === conversationId ? { ...item, unreadCount: 0 } : item))
     client.setQueryData(messageKeys.conversation(conversationId), (old: ConversationSummary | undefined) => old ? { ...old, unreadCount: 0 } : old)
-    await Promise.all([client.invalidateQueries({ queryKey: messageKeys.conversations() }), client.invalidateQueries({ queryKey: messageKeys.conversation(conversationId) })])
   } })
 }

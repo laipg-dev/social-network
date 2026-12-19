@@ -108,9 +108,28 @@ public sealed class RealtimeInfrastructureTests
         var unauthorized = Guid.NewGuid();
         var evt = new RealtimeEvent(Guid.NewGuid(), "Changed", 1, DateTime.UtcNow, null, "COMMUNITY", Guid.NewGuid().ToString(), new Dictionary<string, object?>());
 
-        await coordinator.DeliverAsync(new RealtimeDelivery(evt, [authorized, unauthorized]));
+        var deliveryResult = await coordinator.DeliverAsync(new RealtimeDelivery(evt, [authorized, unauthorized]));
 
         Assert.Equal(new[] { authorized }, notifier.Users);
+        Assert.Equal(1, deliveryResult.RecipientCount);
+        Assert.Equal(1, deliveryResult.ConnectionCount);
+        Assert.Equal(evt.EventId, Assert.Single(notifier.EventIds));
+    }
+
+    [Fact]
+    public async Task CoordinatorDistinguishesRecipientsWithoutConnections()
+    {
+        var notifier = new RecordingNotifier { ConnectionsPerSend = 0 };
+        var resolver = new StaticResolver([Guid.NewGuid()]);
+        var coordinator = new RealtimeCoordinator(notifier, resolver);
+        var evt = new RealtimeEvent(Guid.NewGuid(), "MessageCreated", 1, DateTime.UtcNow, null,
+            "ROOM", Guid.NewGuid().ToString(), new Dictionary<string, object?>());
+
+        var deliveryResult = await coordinator.DeliverAsync(
+            new RealtimeDelivery(evt, resolver.Users));
+
+        Assert.Equal(1, deliveryResult.RecipientCount);
+        Assert.Equal(0, deliveryResult.ConnectionCount);
     }
 
     [Fact]
@@ -205,7 +224,14 @@ public sealed class RealtimeInfrastructureTests
     private sealed class RecordingNotifier : IRealtimeNotifier
     {
         public List<Guid> Users { get; } = [];
-        public Task SendToUserAsync(Guid userId, string eventName, object data, CancellationToken cancellationToken = default) { Users.Add(userId); return Task.CompletedTask; }
+        public List<Guid?> EventIds { get; } = [];
+        public int ConnectionsPerSend { get; init; } = 1;
+        public Task<int> SendToUserAsync(Guid userId, string eventName, object data, CancellationToken cancellationToken = default, Guid? eventId = null)
+        {
+            Users.Add(userId);
+            EventIds.Add(eventId);
+            return Task.FromResult(ConnectionsPerSend);
+        }
         public Task SendToUsersAsync(IEnumerable<Guid> userIds, string eventName, object data, CancellationToken cancellationToken = default) { Users.AddRange(userIds); return Task.CompletedTask; }
         public Task SendToGroupAsync(string groupName, string eventName, object data, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }

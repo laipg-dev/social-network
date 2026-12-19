@@ -127,6 +127,9 @@ public sealed class CommunityPermissionAuthorizationTests
             fixture.Member.Id);
 
         Assert.False(access.CanView);
+        Assert.False(await fixture.Authorization.CanViewRoomAsync(
+            fixture.Room.Id,
+            fixture.Member.Id));
         await Assert.ThrowsAsync<NotFoundException>(() =>
             fixture.Authorization.RequireRoomPermissionAsync(
                 fixture.Room.Id,

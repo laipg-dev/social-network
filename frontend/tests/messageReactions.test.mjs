@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { applyMessageReaction, removeMessageFromPages, updateMessageReactionInPages, upsertMessageInPages } from '../src/features/rooms/utils/messageReactions.ts'
+import { applyMessageReaction, isNewerReactionRevision, removeMessageFromPages, updateMessageReactionInPages, updateMessageReactionSnapshotInPages, upsertMessageInPages } from '../src/features/rooms/utils/messageReactions.ts'
 
 const makeMessage = (overrides = {}) => ({
   id: 'message-1',
@@ -36,6 +36,66 @@ test('unliking decrements the aggregate and clears the viewer state', () => {
 test('repeating the current reaction is idempotent', () => {
   const message = makeMessage({ myReaction: 'LIKE', reactions: { LIKE: 3 } })
   assert.equal(applyMessageReaction(message, 'LIKE'), message)
+})
+
+test('reaction snapshots update exact counts without changing another viewers reaction', () => {
+  const message = makeMessage({ myReaction: 'LOVE', reactions: { LOVE: 1 } })
+  const pages = makePages(message)
+
+  const liked = updateMessageReactionSnapshotInPages(
+    pages, message.id, 'actor-1', 'viewer-1', 'LIKE', { LIKE: 2, LOVE: 1 },
+  )
+  const updated = liked.pages[0].items[0]
+  assert.deepEqual(updated.reactions, { LIKE: 2, LOVE: 1 })
+  assert.equal(updated.myReaction, 'LOVE')
+
+  const unlike = updateMessageReactionSnapshotInPages(
+    liked, message.id, 'actor-1', 'viewer-1', null, { LOVE: 1 },
+  )
+  assert.deepEqual(unlike.pages[0].items[0].reactions, { LOVE: 1 })
+  assert.equal(unlike.pages[0].items[0].myReaction, 'LOVE')
+})
+
+test('own reaction snapshot does not double-apply an optimistic update or duplicate event', () => {
+  const optimistic = applyMessageReaction(makeMessage(), 'LIKE')
+  const pages = makePages(optimistic)
+  const eventResult = updateMessageReactionSnapshotInPages(
+    pages, optimistic.id, 'viewer-1', 'viewer-1', 'LIKE', { LIKE: 1 },
+  )
+  const duplicate = updateMessageReactionSnapshotInPages(
+    eventResult, optimistic.id, 'viewer-1', 'viewer-1', 'LIKE', { LIKE: 1 },
+  )
+
+  assert.equal(eventResult.pages[0].items[0].reactions.LIKE, 1)
+  assert.equal(eventResult.pages[0].items[0].myReaction, 'LIKE')
+  assert.equal(duplicate.pages[0].items[0].reactions.LIKE, 1)
+})
+
+test('a remote snapshot keeps a local optimistic reaction in flight', () => {
+  const initial = makeMessage({ myReaction: 'LIKE', reactions: { LIKE: 2, HEART: 1 } })
+  const optimistic = applyMessageReaction(initial, 'HEART')
+  const pages = makePages(optimistic)
+
+  const updated = updateMessageReactionSnapshotInPages(
+    pages,
+    initial.id,
+    'other-user',
+    'viewer-1',
+    'LIKE',
+    { LIKE: 3, HEART: 1 },
+    { previousType: 'LIKE', nextType: 'HEART' },
+  )
+
+  assert.equal(updated.pages[0].items[0].myReaction, 'HEART')
+  assert.deepEqual(updated.pages[0].items[0].reactions, { LIKE: 2, HEART: 2 })
+})
+
+test('reaction revisions reject duplicates and older snapshots', () => {
+  assert.equal(isNewerReactionRevision(undefined, '100'), true)
+  assert.equal(isNewerReactionRevision('100', '100'), false)
+  assert.equal(isNewerReactionRevision('101', '100'), false)
+  assert.equal(isNewerReactionRevision('100', '101'), true)
+  assert.equal(isNewerReactionRevision('100', 'invalid'), false)
 })
 
 test('rollback reverses only the viewer reaction and preserves intervening likes', () => {

@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/Input'
 import { Textarea } from '@/components/ui/Textarea'
 import { ApiFailureMessage } from '@/features/auth/pages/form'
 
-export type ReportTargetType = 'USER' | 'POST' | 'COMMENT' | 'ROOM_MESSAGE' | 'DIRECT_MESSAGE'
+export type ReportTargetType = 'USER' | 'POST' | 'COMMENT'
 export function ReportAction({ targetType, targetId }: { targetType: ReportTargetType; targetId: string }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)

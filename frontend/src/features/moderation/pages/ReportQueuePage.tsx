@@ -11,7 +11,7 @@ import { useReportList } from '../hooks'
 import type { ReportStatus, ReportTargetType } from '../types'
 
 const statuses: Array<ReportStatus | ''> = ['', 'PENDING', 'UNDER_REVIEW', 'ESCALATED', 'RESOLVED', 'DISMISSED']
-const targets: Array<ReportTargetType | ''> = ['', 'USER', 'POST', 'COMMENT', 'ROOM_MESSAGE', 'DIRECT_MESSAGE']
+const targets: Array<ReportTargetType | ''> = ['', 'USER', 'POST', 'COMMENT']
 export function ReportQueuePage() {
   const [status, setStatus] = useState<ReportStatus | ''>('PENDING')
   const [targetType, setTargetType] = useState<ReportTargetType | ''>('')

@@ -4,7 +4,9 @@ namespace SocialNetwork.Infrastructure.Realtime;
 
 public sealed class RealtimeCoordinator(IRealtimeNotifier notifier, IRealtimeSubscriptionAuthorization authorization) : IRealtimeCoordinator
 {
-    public async Task DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default)
+    public async Task<(int RecipientCount, int ConnectionCount)> DeliverAsync(
+        RealtimeDelivery delivery,
+        CancellationToken cancellationToken = default)
     {
         var scopeType = delivery.Event.ScopeType.Trim().ToUpperInvariant();
         IReadOnlyCollection<Guid> authorized;
@@ -12,9 +14,12 @@ public sealed class RealtimeCoordinator(IRealtimeNotifier notifier, IRealtimeSub
             authorized = [targetUser];
         else
             authorized = await authorization.ResolveRecipientsAsync(scopeType, Guid.TryParse(delivery.Event.ScopeId, out var resourceId) ? resourceId : Guid.Empty, cancellationToken);
-        var requested = delivery.RecipientUserIds.Count == 0 ? authorized : authorized.Intersect(delivery.RecipientUserIds).ToArray();
+        var requested = (delivery.RecipientUserIds.Count == 0 ? authorized : authorized.Intersect(delivery.RecipientUserIds)).Distinct().ToArray();
         var body = new { delivery.Event, eventId = delivery.Event.EventId };
-        foreach (var userId in requested.Distinct())
-            await notifier.SendToUserAsync(userId, delivery.Event.EventType, body, cancellationToken);
+        var connectionCount = 0;
+        foreach (var userId in requested)
+            connectionCount += await notifier.SendToUserAsync(
+                userId, delivery.Event.EventType, body, cancellationToken, delivery.Event.EventId);
+        return (requested.Length, connectionCount);
     }
 }

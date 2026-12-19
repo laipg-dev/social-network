@@ -38,7 +38,8 @@ public sealed class DirectMessageService(AppDbContext db, IRealtimeEventPublishe
     m.Conversation.Messages.OrderByDescending(message=>message.CreatedAt).Select(message=>message.DeletedAt==null?message.Content:"Message deleted").FirstOrDefault(),
     m.Conversation.LastMessageAt,
     m.Conversation.Messages.Count(message=>message.SenderId!=userId&&message.CreatedAt>(m.LastReadAt??DateTime.MinValue)),
-    m.Conversation.Type,m.Conversation.Name,m.Conversation.Members.Count))
+     m.Conversation.Type,m.Conversation.Name,m.Conversation.Members.Count,
+     m.Conversation.Type=="DIRECT"?m.Conversation.Members.Where(other=>other.UserId!=userId).Select(other=>other.User.Profile!=null&&other.User.Profile.DisplayName!=null&&other.User.Profile.DisplayName.Trim()!=""?other.User.Profile.DisplayName.Trim():null).FirstOrDefault():null))
    .ToArrayAsync(ct);
  }
  public async Task<DirectConversationSummary> GetConversationAsync(Guid userId,Guid conversationId,CancellationToken ct) =>
@@ -49,7 +50,8 @@ public sealed class DirectMessageService(AppDbContext db, IRealtimeEventPublishe
     m.Conversation.Messages.OrderByDescending(message=>message.CreatedAt).Select(message=>message.DeletedAt==null?message.Content:"Message deleted").FirstOrDefault(),
     m.Conversation.LastMessageAt,
     m.Conversation.Messages.Count(message=>message.SenderId!=userId&&message.CreatedAt>(m.LastReadAt??DateTime.MinValue)),
-    m.Conversation.Type,m.Conversation.Name,m.Conversation.Members.Count))
+    m.Conversation.Type,m.Conversation.Name,m.Conversation.Members.Count,
+    m.Conversation.Type=="DIRECT"?m.Conversation.Members.Where(other=>other.UserId!=userId).Select(other=>other.User.Profile!=null&&other.User.Profile.DisplayName!=null&&other.User.Profile.DisplayName.Trim()!=""?other.User.Profile.DisplayName.Trim():null).FirstOrDefault():null))
    .SingleOrDefaultAsync(ct) ?? throw new NotFoundException("Conversation",conversationId);
 
  private IQueryable<ConversationMember> BuildConversationMembers(Guid userId) => db.ConversationMembers.AsNoTracking()
@@ -61,21 +63,35 @@ public sealed class DirectMessageService(AppDbContext db, IRealtimeEventPublishe
   await RequireMember(userId,conversationId,ct); limit=Math.Clamp(limit,1,100);
   var q=db.DirectMessages.AsNoTracking().Where(x=>x.ConversationId==conversationId);
   if(before.HasValue&&beforeId.HasValue) q=q.Where(x=>x.CreatedAt<before||x.CreatedAt==before&&x.Id.CompareTo(beforeId.Value)<0);
-  var rows=await q.Include(x=>x.Sender).OrderByDescending(x=>x.CreatedAt).ThenByDescending(x=>x.Id).Take(limit+1).ToListAsync(ct); var more=rows.Count>limit;if(more)rows.RemoveAt(rows.Count-1);
+  var rows=await q.Include(x=>x.Sender).ThenInclude(x=>x.Profile).OrderByDescending(x=>x.CreatedAt).ThenByDescending(x=>x.Id).Take(limit+1).ToListAsync(ct); var more=rows.Count>limit;if(more)rows.RemoveAt(rows.Count-1);
   var items=rows.Select(Map).ToArray(); var cursor=more?Convert.ToBase64String(Encoding.UTF8.GetBytes($"{rows[^1].CreatedAt:O}|{rows[^1].Id}")):null; return new(items,cursor);
  }
  public async Task<DirectMessageDto> SendAsync(Guid userId,Guid conversationId,string content,CancellationToken ct)
  {
   content=content.Trim(); if(content.Length is <1 or >5000) throw new ValidationException(new Dictionary<string,string[]>{{"content",["Message content must contain 1 to 5000 characters."]}});
-  await using var tx = await db.Database.BeginTransactionAsync(ct);await LockConversationAsync(conversationId,ct);await RequireMember(userId,conversationId,ct);
-  var now=DateTime.UtcNow; var m=new DirectMessage{ConversationId=conversationId,SenderId=userId,Content=content,CreatedAt=now}; db.DirectMessages.Add(m); var conv=await db.Conversations.SingleAsync(x=>x.Id==conversationId,ct);conv.LastMessageAt=now; await db.SaveChangesAsync(ct);
-  var recipients=await Recipients(conversationId,ct); await Emit(conv.Type=="GROUP"?"GroupMessageReceived":"DirectMessageCreated",conversationId,m.Id,userId,content,recipients,ct); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return await db.DirectMessages.AsNoTracking().Where(x=>x.Id==m.Id).Include(x=>x.Sender).Select(x=>Map(x)).SingleAsync(ct);
+  await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+  await LockConversationAsync(conversationId,ct);
+  await RequireMember(userId,conversationId,ct);
+  var now=DateTime.UtcNow;
+  var m=new DirectMessage{ConversationId=conversationId,SenderId=userId,Content=content,CreatedAt=now};
+  db.DirectMessages.Add(m);
+  var conv=await db.Conversations.SingleAsync(x=>x.Id==conversationId,ct);
+  conv.LastMessageAt=now;
+  await db.SaveChangesAsync(ct);
+  var sender=await db.Users.AsNoTracking().Where(x=>x.Id==userId)
+   .Select(x=>new { x.Username, Name=x.Profile!=null&&x.Profile.DisplayName!=null&&x.Profile.DisplayName.Trim()!=""?x.Profile.DisplayName.Trim():x.Username })
+   .SingleAsync(ct);
+  var recipients=await Recipients(conversationId,ct);
+  await Emit(conv.Type=="GROUP"?"GroupMessageReceived":"DirectMessageCreated",conversationId,m.Id,userId,content,recipients,ct,sender.Name,sender.Username,now);
+  await db.SaveChangesAsync(ct);
+  if(tx is not null) await tx.CommitAsync(ct);
+  return await db.DirectMessages.AsNoTracking().Where(x=>x.Id==m.Id).Include(x=>x.Sender).ThenInclude(x=>x.Profile).Select(x=>Map(x)).SingleAsync(ct);
  }
  public async Task<DirectMessageDto> EditAsync(Guid userId,Guid messageId,string content,CancellationToken ct)
  {
   content=content.Trim();if(content.Length is <1 or >5000)throw new ValidationException(new Dictionary<string,string[]>{{"content",["Message content must contain 1 to 5000 characters."]}});
   await using var tx = await db.Database.BeginTransactionAsync(ct);
-  var m=await db.DirectMessages.Include(x=>x.Sender).SingleOrDefaultAsync(x=>x.Id==messageId,ct)??throw new NotFoundException("Message",messageId);await LockConversationAsync(m.ConversationId,ct);await RequireMember(userId,m.ConversationId,ct);if(m.SenderId!=userId)throw new ForbiddenException("Only the message author can edit this message.");if(m.DeletedAt!=null)throw new BusinessRuleException("Deleted messages cannot be edited.");m.Content=content;m.UpdatedAt=DateTime.UtcNow;await db.SaveChangesAsync(ct);var ids=await Recipients(m.ConversationId,ct);await Emit(await IsGroupAsync(m.ConversationId,ct)?"GroupMessageUpdated":"DirectMessageUpdated",m.ConversationId,m.Id,userId,content,ids,ct);await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);return Map(m);
+  var m=await db.DirectMessages.Include(x=>x.Sender).ThenInclude(x=>x.Profile).SingleOrDefaultAsync(x=>x.Id==messageId,ct)??throw new NotFoundException("Message",messageId);await LockConversationAsync(m.ConversationId,ct);await RequireMember(userId,m.ConversationId,ct);if(m.SenderId!=userId)throw new ForbiddenException("Only the message author can edit this message.");if(m.DeletedAt!=null)throw new BusinessRuleException("Deleted messages cannot be edited.");m.Content=content;m.UpdatedAt=DateTime.UtcNow;await db.SaveChangesAsync(ct);var ids=await Recipients(m.ConversationId,ct);await Emit(await IsGroupAsync(m.ConversationId,ct)?"GroupMessageUpdated":"DirectMessageUpdated",m.ConversationId,m.Id,userId,content,ids,ct);await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);return Map(m);
  }
  public async Task DeleteAsync(Guid userId,Guid messageId,CancellationToken ct)
  {
@@ -85,9 +101,17 @@ public sealed class DirectMessageService(AppDbContext db, IRealtimeEventPublishe
  }
  public async Task<int> MarkReadAsync(Guid userId,Guid conversationId,CancellationToken ct)
  {
-  await using var tx = await db.Database.BeginTransactionAsync(ct);
-  await LockConversationAsync(conversationId,ct);var member=await db.ConversationMembers.SingleOrDefaultAsync(x=>x.UserId==userId&&x.ConversationId==conversationId,ct)??throw new NotFoundException("Conversation",conversationId);
-  var count=await db.DirectMessages.CountAsync(x=>x.ConversationId==conversationId&&x.SenderId!=userId&&x.CreatedAt>(member.LastReadAt??DateTime.MinValue),ct);member.LastReadAt=DateTime.UtcNow;await db.SaveChangesAsync(ct);await Emit(await IsGroupAsync(conversationId,ct)?"GroupReadStateChanged":"DirectReadStateUpdated",conversationId,null,userId,null,await Recipients(conversationId,ct),ct);await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);return count;
+  await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+  await LockConversationAsync(conversationId,ct);
+  await RequireMember(userId,conversationId,ct);
+  var member=await db.ConversationMembers.SingleAsync(x=>x.UserId==userId&&x.ConversationId==conversationId,ct);
+  var count=await db.DirectMessages.CountAsync(x=>x.ConversationId==conversationId&&x.SenderId!=userId&&x.CreatedAt>(member.LastReadAt??DateTime.MinValue),ct);
+  member.LastReadAt=DateTime.UtcNow;
+  await db.SaveChangesAsync(ct);
+  await Emit(await IsGroupAsync(conversationId,ct)?"GroupReadStateChanged":"DirectReadStateUpdated",conversationId,null,userId,null,await Recipients(conversationId,ct),ct);
+  await db.SaveChangesAsync(ct);
+  if(tx is not null) await tx.CommitAsync(ct);
+  return count;
  }
  public async Task<GroupConversationDto> CreateGroupAsync(Guid userId,CreateGroupConversationRequest request,CancellationToken ct)
  {
@@ -115,7 +139,7 @@ public sealed class DirectMessageService(AppDbContext db, IRealtimeEventPublishe
  private async Task<ConversationMember> RequireGroupManager(Guid userId,Guid id,CancellationToken ct){var member=await RequireGroupMember(userId,id,ct);if(member.Role is not("OWNER" or "ADMIN"))throw new ForbiddenException("Only group owners and admins can perform this action.");return member;}
  private async Task<GroupConversationDto> MapGroupAsync(Guid id,CancellationToken ct){var group=await db.Conversations.AsNoTracking().Where(x=>x.Id==id&&x.Type=="GROUP").Select(x=>new{x.Id,x.Name,x.CreatedAt,OwnerId=x.Members.Where(m=>m.Role=="OWNER").Select(m=>m.UserId).FirstOrDefault(),Members=x.Members.OrderBy(m=>m.JoinedAt).Select(m=>new GroupMemberDto(m.UserId,m.User.Username,m.User.Profile!=null?m.User.Profile.DisplayName:null,m.Role,m.JoinedAt)).ToArray()}).SingleOrDefaultAsync(ct)??throw new NotFoundException("Group conversation",id);return new(group.Id,group.Name??string.Empty,group.OwnerId,group.CreatedAt,group.Members);}
  private async Task LockGroupAsync(Guid id,CancellationToken ct){_ = await db.Conversations.FromSqlInterpolated($"SELECT * FROM \"Conversations\" WHERE \"Id\" = {id} AND \"Type\" = 'GROUP' FOR UPDATE").SingleOrDefaultAsync(ct)??throw new NotFoundException("Group conversation",id);}
- private async Task LockConversationAsync(Guid id,CancellationToken ct){_ = await db.Conversations.FromSqlInterpolated($"SELECT * FROM \"Conversations\" WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync(ct)??throw new NotFoundException("Conversation",id);}
+ private async Task LockConversationAsync(Guid id,CancellationToken ct){if(!db.Database.IsRelational()){if(!await db.Conversations.AnyAsync(x=>x.Id==id,ct))throw new NotFoundException("Conversation",id);return;}_ = await db.Conversations.FromSqlInterpolated($"SELECT * FROM \"Conversations\" WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync(ct)??throw new NotFoundException("Conversation",id);}
  private static string NormalizeName(string? value){var name=value?.Trim()??string.Empty;if(name.Length is <1 or >100)throw new ValidationException(new Dictionary<string,string[]>{{"name",["Name must contain 1 to 100 characters."]}});return name;}
  private Task<bool> IsGroupAsync(Guid id,CancellationToken ct)=>db.Conversations.AsNoTracking().AnyAsync(x=>x.Id==id&&x.Type=="GROUP",ct);
  private async Task RequireMember(Guid userId,Guid conversationId,CancellationToken ct)
@@ -142,7 +166,15 @@ public sealed class DirectMessageService(AppDbContext db, IRealtimeEventPublishe
    throw new NotFoundException("Conversation",Guid.Empty);
  }
  private Task<List<Guid>> Recipients(Guid id,CancellationToken ct)=>db.ConversationMembers.Where(x=>x.ConversationId==id).Select(x=>x.UserId).ToListAsync(ct);
- private Task Emit(string type,Guid cid,Guid? mid,Guid actor,string? content,List<Guid> ids,CancellationToken ct)=>realtime.EnqueueDurableAsync(new(new RealtimeEvent(Guid.NewGuid(),type,1,DateTime.UtcNow,null,"DIRECT_CONVERSATION",cid.ToString(),new Dictionary<string,object?>{{"conversationId",cid},{"messageId",mid},{"senderId",actor},{"content",content}}),ids,true),ct);
+ private Task Emit(string type,Guid cid,Guid? mid,Guid actor,string? content,List<Guid> ids,CancellationToken ct,string? senderName=null,string? senderUsername=null,DateTime? createdAt=null)
+ {
+  var payload=new Dictionary<string,object?>{{"conversationId",cid},{"messageId",mid},{"id",mid},{"senderId",actor},{"content",content}};
+  if(senderName is not null)payload["senderName"]=senderName;
+  if(senderUsername is not null)payload["senderUsername"]=senderUsername;
+  if(createdAt is not null)payload["createdAt"]=createdAt;
+  return realtime.EnqueueDurableAsync(new(new RealtimeEvent(Guid.NewGuid(),type,1,DateTime.UtcNow,null,"DIRECT_CONVERSATION",cid.ToString(),payload),ids,true),ct);
+ }
  private static (Guid,Guid) Order(Guid a,Guid b)=>string.CompareOrdinal(a.ToString("N"),b.ToString("N"))<0?(a,b):(b,a);
- private static DirectMessageDto Map(DirectMessage x)=>new(x.Id,x.ConversationId,x.SenderId,x.Sender.Username,x.Content,x.CreatedAt,x.UpdatedAt,x.DeletedAt);
+ private static DirectMessageDto Map(DirectMessage x)=>new(x.Id,x.ConversationId,x.SenderId,x.Sender.Username,x.Content,x.CreatedAt,x.UpdatedAt,x.DeletedAt,
+  string.IsNullOrWhiteSpace(x.Sender.Profile?.DisplayName)?x.Sender.Username:x.Sender.Profile.DisplayName.Trim());
 }

@@ -72,6 +72,59 @@ export function updateMessageReactionInPages<T extends RoomMessagePages>(
   return changed ? { ...data, pages } : data
 }
 
+export function updateMessageReactionSnapshotInPages<T extends RoomMessagePages>(
+  data: T | undefined,
+  messageId: string,
+  actorId: string,
+  currentUserId: string | null,
+  nextType: string | null,
+  reactionCounts: Record<string, number>,
+  pendingReaction?: { previousType: string | null; nextType: string | null },
+): T | undefined {
+  if (!data) return data
+  let changed = false
+  const isCurrentUser = currentUserId !== null
+    && actorId.toLowerCase() === currentUserId.toLowerCase()
+  const normalizedType = nextType?.trim().toUpperCase() || null
+  const pendingMatchesEvent = pendingReaction !== undefined
+    && isCurrentUser
+    && pendingReaction.nextType === normalizedType
+  const pages = data.pages.map(page => ({
+    ...page,
+    items: page.items.map(message => {
+      if (message.id !== messageId) return message
+      changed = true
+      const reactions = { ...reactionCounts }
+      if (pendingReaction && !pendingMatchesEvent) {
+        adjustReactionCount(reactions, pendingReaction.previousType, -1)
+        adjustReactionCount(reactions, pendingReaction.nextType, 1)
+      }
+      return {
+        ...message,
+        reactions,
+        myReaction: pendingReaction && !pendingMatchesEvent
+          ? pendingReaction.nextType
+          : isCurrentUser ? normalizedType : message.myReaction,
+      }
+    }),
+  }))
+  return changed ? { ...data, pages } : data
+}
+
+function adjustReactionCount(counts: Record<string, number>, type: string | null, adjustment: number) {
+  if (!type) return
+  const count = (counts[type] ?? 0) + adjustment
+  if (count > 0) counts[type] = count
+  else delete counts[type]
+}
+
+export function isNewerReactionRevision(current: string | undefined, incoming: string): boolean {
+  if (!/^\d+$/.test(incoming)) return false
+  if (current === undefined) return true
+  if (!/^\d+$/.test(current)) return true
+  return BigInt(incoming) > BigInt(current)
+}
+
 export function replaceMessageInPages<T extends RoomMessagePages>(
   data: T | undefined,
   message: RoomMessage,

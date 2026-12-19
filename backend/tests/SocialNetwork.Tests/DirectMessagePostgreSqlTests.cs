@@ -399,7 +399,8 @@ public sealed class DirectMessagePostgreSqlTests
 
     private sealed class NullCoordinator : IRealtimeCoordinator
     {
-        public Task DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<(int RecipientCount, int ConnectionCount)> DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default) =>
+            Task.FromResult((0, 0));
     }
     private sealed class FailSecondSaveInterceptor : SaveChangesInterceptor
     {

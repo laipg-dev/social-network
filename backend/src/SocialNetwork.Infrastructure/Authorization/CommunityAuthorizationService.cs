@@ -130,6 +130,41 @@ public class CommunityAuthorizationService : ICommunityAuthorization
             overrides);
     }
 
+    public async Task<bool> CanViewRoomAsync(
+        Guid roomId,
+        Guid userId,
+        CancellationToken cancellationToken = default)
+    {
+        var room = await _dbContext.Rooms.AsNoTracking()
+            .Where(x => x.Id == roomId)
+            .Select(x => new RoomVisibilitySnapshot(
+                x.IsPublic,
+                x.Community.OwnerId,
+                _dbContext.CommunityMembers
+                    .Where(member => member.CommunityId == x.CommunityId && member.UserId == userId)
+                    .Select(member => member.Status)
+                    .FirstOrDefault(),
+                _dbContext.CommunityBans.Any(ban => ban.CommunityId == x.CommunityId && ban.UserId == userId
+                    && ban.RevokedAt == null
+                    && (ban.ExpiresAt == null || ban.ExpiresAt > DateTime.UtcNow)),
+                _dbContext.RoomMembers.Any(member => member.RoomId == roomId && member.UserId == userId)))
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new NotFoundException("Room", roomId);
+
+        if (room.IsBanned)
+        {
+            return false;
+        }
+
+        if (room.OwnerId == userId)
+        {
+            return true;
+        }
+
+        return room.MembershipStatus == CommunityMemberStatus.Active
+            && (room.IsPublic || room.IsRoomMember);
+    }
+
     public async Task<IReadOnlyDictionary<Guid, RoomAccess>> GetRoomAccessesAsync(
         Guid communityId,
         Guid userId,
@@ -445,6 +480,13 @@ public class CommunityAuthorizationService : ICommunityAuthorization
         public CommunityAuthorizationSnapshot ToCommunitySnapshot() =>
             new(OwnerId, MembershipStatus, IsBanned);
     }
+
+    private sealed record RoomVisibilitySnapshot(
+        bool IsPublic,
+        Guid OwnerId,
+        string? MembershipStatus,
+        bool IsBanned,
+        bool IsRoomMember);
 
     private sealed record RolePermissionRow(
         Guid RoleId,

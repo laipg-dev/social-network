@@ -20,6 +20,12 @@ public interface ICommunityAuthorization
         Guid userId,
         CancellationToken cancellationToken = default);
 
+    async Task<bool> CanViewRoomAsync(
+        Guid roomId,
+        Guid userId,
+        CancellationToken cancellationToken = default) =>
+        (await GetRoomAccessAsync(roomId, userId, cancellationToken)).CanView;
+
     Task<IReadOnlyDictionary<Guid, RoomAccess>> GetRoomAccessesAsync(
         Guid communityId,
         Guid userId,

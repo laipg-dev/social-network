@@ -12,6 +12,7 @@ export const roomKeys = {
   pins: (roomId: string) => [...roomKeys.all, 'pins', roomId] as const,
   search: (roomId: string, query: string) => [...roomKeys.all, 'search', roomId, query] as const,
   unread: (roomId: string) => [...roomKeys.all, 'unread', roomId] as const,
+  reactionMutation: (roomId: string) => [...roomKeys.all, 'reaction-mutation', roomId] as const,
 }
 export function useRooms(communityId: string) { return useQuery({ queryKey: roomKeys.list(communityId), queryFn: () => roomService.list(communityId), enabled: Boolean(communityId) }) }
 export function useRoomAdminData(communityId: string, roomId: string, permissions: string[]) {
@@ -91,6 +92,7 @@ export function useRoomMessageActions(roomId: string) {
       },
     }),
     react: useMutation({
+      mutationKey: roomKeys.reactionMutation(roomId),
       mutationFn: ({ messageId, nextType }: { messageId: string; nextType: string | null }) =>
         nextType ? roomService.react(roomId, messageId, nextType) : roomService.removeReaction(roomId, messageId),
       ...optimisticReaction,

@@ -2,3 +2,7 @@ export function canCreateRoomMessage(roomType: string, permissions: readonly str
   if (roomType === 'TEXT') return true
   return roomType === 'ANNOUNCEMENT' && permissions.includes('MESSAGE_SEND')
 }
+
+export function canReactToRoomMessage(roomType: string): boolean {
+  return roomType === 'TEXT' || roomType === 'ANNOUNCEMENT'
+}

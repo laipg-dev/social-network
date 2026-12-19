@@ -9,22 +9,26 @@ public sealed class SignalRRealtimeNotifier
 {
     private readonly IHubContext<RealtimeHub> _hubContext;
     private readonly IRealtimeConnectionRegistry _connections;
+    private readonly ILogger<SignalRRealtimeNotifier> _logger;
 
     public SignalRRealtimeNotifier(
         IHubContext<RealtimeHub> hubContext,
-        IRealtimeConnectionRegistry connections)
+        IRealtimeConnectionRegistry connections,
+        ILogger<SignalRRealtimeNotifier> logger)
     {
         _hubContext = hubContext;
         _connections = connections;
+        _logger = logger;
     }
 
-    public Task SendToUserAsync(
+    public Task<int> SendToUserAsync(
         Guid userId,
         string eventName,
         object data,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? eventId = null)
     {
-        return SendToConnectionsAsync(userId, eventName, data, cancellationToken);
+        return SendToConnectionsAsync(userId, eventName, data, cancellationToken, eventId);
     }
 
     public Task SendToUsersAsync(
@@ -50,10 +54,51 @@ public sealed class SignalRRealtimeNotifier
                 cancellationToken);
     }
 
-    private async Task SendToConnectionsAsync(Guid userId, string eventName, object data, CancellationToken cancellationToken)
+    private async Task<int> SendToConnectionsAsync(
+        Guid userId,
+        string eventName,
+        object data,
+        CancellationToken cancellationToken,
+        Guid? eventId = null)
     {
         var ids = await _connections.GetConnectionsAsync(userId, cancellationToken);
-        if (ids.Count == 0) return;
-        await _hubContext.Clients.Clients(ids).SendAsync(eventName, data, cancellationToken);
+        var diagnosticEvent = eventId.HasValue && (eventName is "MessageCreated" or "ReactionUpdated");
+        if (ids.Count == 0)
+        {
+            if (diagnosticEvent)
+                _logger.LogWarning(
+                    "SignalR delivery skipped: EventId {EventId}, EventName {EventName}, RecipientUserId {RecipientUserId}, ConnectionCount 0",
+                    eventId, eventName, userId);
+            return 0;
+        }
+
+        if (diagnosticEvent)
+        {
+            var loggedConnectionIds = ids
+                .Select(id => id[..Math.Min(12, id.Length)])
+                .ToArray();
+            _logger.LogInformation(
+                "SignalR send starting: EventId {EventId}, EventName {EventName}, RecipientUserId {RecipientUserId}, ConnectionCount {ConnectionCount}, ConnectionIds {ConnectionIds}",
+                eventId, eventName, userId, ids.Count, loggedConnectionIds);
+        }
+
+        try
+        {
+            await _hubContext.Clients.Clients(ids).SendAsync(eventName, data, cancellationToken);
+            if (diagnosticEvent)
+                _logger.LogInformation(
+                    "SignalR send completed: EventId {EventId}, EventName {EventName}, RecipientUserId {RecipientUserId}, ConnectionCount {ConnectionCount}",
+                    eventId, eventName, userId, ids.Count);
+            return ids.Count;
+        }
+        catch (Exception ex)
+        {
+            if (diagnosticEvent)
+                _logger.LogError(
+                    ex,
+                    "SignalR send failed: EventId {EventId}, EventName {EventName}, RecipientUserId {RecipientUserId}, ConnectionCount {ConnectionCount}",
+                    eventId, eventName, userId, ids.Count);
+            throw;
+        }
     }
 }

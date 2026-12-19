@@ -2,11 +2,12 @@ namespace SocialNetwork.Application.Common.Realtime;
 
 public interface IRealtimeNotifier
 {
-    Task SendToUserAsync(
+    Task<int> SendToUserAsync(
         Guid userId,
         string eventName,
         object data,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? eventId = null);
 
     Task SendToUsersAsync(
         IEnumerable<Guid> userIds,

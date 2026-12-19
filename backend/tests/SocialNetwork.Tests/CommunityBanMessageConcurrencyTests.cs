@@ -451,8 +451,8 @@ public sealed class CommunityBanMessageConcurrencyTests
             await seed.SaveChangesAsync();
         }
 
-        var serviceA = MessageService(fx.Context("room-reaction-a"), fx.Options("room-reaction-auth-a"));
-        var serviceB = MessageService(fx.Context("room-reaction-b"), fx.Options("room-reaction-auth-b"));
+        var serviceA = MessageService(fx.Context("room-reaction-a"), fx.Options("room-reaction-auth-a"), grantMessageSend: false);
+        var serviceB = MessageService(fx.Context("room-reaction-b"), fx.Options("room-reaction-auth-b"), grantMessageSend: false);
         await Task.WhenAll(
             serviceA.SetReactionAsync(data.Member, message.Id, "LIKE", default),
             serviceB.SetReactionAsync(data.Member, message.Id, "LIKE", default));
@@ -1728,11 +1728,11 @@ public sealed class CommunityBanMessageConcurrencyTests
         await gate.Locked.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
-    private static RoomMessageService MessageService(AppDbContext db, DbContextOptions<AppDbContext> authorizationOptions) =>
-        new(db, new IntegrationAuthorization(authorizationOptions, null),
+    private static RoomMessageService MessageService(AppDbContext db, DbContextOptions<AppDbContext> authorizationOptions, bool grantMessageSend = true) =>
+        new(db, new IntegrationAuthorization(authorizationOptions, null, grantMessageSend: grantMessageSend),
             new RealtimeEventPublisher(db, new NoopCoordinator()), new NoopStorage());
 
-    private sealed class IntegrationAuthorization(DbContextOptions<AppDbContext> options, Gate? gate, bool gateOnAccess = false, bool gateOnFirstPermission = false, bool gateOnFirstAccess = false, bool gateOnSecondRoomAccess = false) : ICommunityAuthorization
+    private sealed class IntegrationAuthorization(DbContextOptions<AppDbContext> options, Gate? gate, bool gateOnAccess = false, bool gateOnFirstPermission = false, bool gateOnFirstAccess = false, bool gateOnSecondRoomAccess = false, bool grantMessageSend = true) : ICommunityAuthorization
     {
         private int _accessCalls;
         private int _permissionCalls;
@@ -1770,8 +1770,11 @@ public sealed class CommunityBanMessageConcurrencyTests
             await using var grantDb = new AppDbContext(options);
             var hasGrant = await grantDb.RoomMembers.AnyAsync(x => x.RoomId == roomId && x.UserId == userId, cancellationToken);
             var canView = access.IsOwner || access.IsMember && (room.IsPublic || hasGrant);
-            var result = new RoomAccess { CanView = canView, IsRoomMember = access.IsMember && canView,
-                Permissions = canView ? [CommunityPermissions.MessageSend, CommunityPermissions.MessageDeleteOwn, CommunityPermissions.CommunityMemberManage, CommunityPermissions.MessagePin] : [] };
+            var permissions = canView
+                ? new List<string> { CommunityPermissions.MessageDeleteOwn, CommunityPermissions.CommunityMemberManage, CommunityPermissions.MessagePin }
+                : [];
+            if (canView && grantMessageSend) permissions.Add(CommunityPermissions.MessageSend);
+            var result = new RoomAccess { CanView = canView, IsRoomMember = access.IsMember && canView, Permissions = permissions };
             if (gate is not null && gateOnSecondRoomAccess && Interlocked.Increment(ref _roomAccessCalls) == 2)
                 await gate.PauseAsync();
             return result;
@@ -1813,11 +1816,11 @@ public sealed class CommunityBanMessageConcurrencyTests
                 : ValueTask.FromResult(result);
     }
 
-    private sealed class NoopCoordinator : IRealtimeCoordinator { public Task DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default) => Task.CompletedTask; }
+    private sealed class NoopCoordinator : IRealtimeCoordinator { public Task<(int RecipientCount, int ConnectionCount)> DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default) => Task.FromResult((0, 0)); }
     private sealed class RecordingCoordinator : IRealtimeCoordinator
     {
         public int Deliveries { get; private set; }
-        public Task DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default) { Deliveries++; return Task.CompletedTask; }
+        public Task<(int RecipientCount, int ConnectionCount)> DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default) { Deliveries++; return Task.FromResult((1, 0)); }
     }
     private sealed class BlockingCoordinator : IRealtimeCoordinator
     {
@@ -1825,23 +1828,24 @@ public sealed class CommunityBanMessageConcurrencyTests
         public int Deliveries => Volatile.Read(ref _deliveries);
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public async Task DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default)
+        public async Task<(int RecipientCount, int ConnectionCount)> DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _deliveries);
             Entered.TrySetResult();
             await Release.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
+            return (1, 0);
         }
     }
     private sealed class FailOnceCoordinator : IRealtimeCoordinator
     {
         public List<Guid> EventIds { get; } = [];
         public List<string> Payloads { get; } = [];
-        public Task DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default)
+        public Task<(int RecipientCount, int ConnectionCount)> DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default)
         {
             EventIds.Add(delivery.Event.EventId);
             Payloads.Add(JsonSerializer.Serialize(delivery.Event, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
             if (EventIds.Count == 1) throw new InvalidOperationException("Simulated worker loss after delivery.");
-            return Task.CompletedTask;
+            return Task.FromResult((1, 0));
         }
     }
     private sealed class NoopStorage : IStorageService

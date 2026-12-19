@@ -16,7 +16,7 @@ namespace SocialNetwork.Api.Controllers;
 [Route("api")]
 public sealed class ReportsController(AppDbContext db, INotificationService notifications, IPostAccessService postAccess, IRealtimeAccessRevoker realtime) : ControllerBase
 {
-    private static readonly string[] TargetTypes = ["USER", "POST", "COMMENT", "ROOM_MESSAGE", "DIRECT_MESSAGE"];
+    private static readonly string[] TargetTypes = ["USER", "POST", "COMMENT"];
     private Guid UserId => Guid.Parse(User.FindFirstValue("sub") ?? User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
     public sealed record CreateReport(string TargetType, Guid TargetId, string Reason, string? Description);
@@ -85,15 +85,10 @@ public sealed class ReportsController(AppDbContext db, INotificationService noti
         if (report is null) return NotFound();
         var actions = await db.ModerationActions.AsNoTracking().Where(x => x.ReportId == reportId)
             .OrderBy(x => x.CreatedAt).Select(x => new { x.Id, x.ModeratorId, x.ActionType, x.Note, x.PreviousState, x.NewState, x.CreatedAt }).ToListAsync(ct);
-        var actor = UserId;
-        var isAdmin = await db.Users.AsNoTracking().AnyAsync(x => x.Id == actor && x.IsActive && x.GlobalRole == "ADMIN", ct);
-        var mayInspectPrivateContent = isAdmin || report.AssignedModeratorId == actor;
         string? content = report.TargetType switch
         {
             "POST" => await db.Posts.Where(x => x.Id == report.TargetId).Select(x => x.Content).SingleOrDefaultAsync(ct),
             "COMMENT" => await db.Comments.Where(x => x.Id == report.TargetId).Select(x => x.Content).SingleOrDefaultAsync(ct),
-            "ROOM_MESSAGE" when mayInspectPrivateContent => await db.RoomMessages.Where(x => x.Id == report.TargetId).Select(x => x.Content).SingleOrDefaultAsync(ct),
-            "DIRECT_MESSAGE" when mayInspectPrivateContent => await db.DirectMessages.Where(x => x.Id == report.TargetId).Select(x => x.Content).SingleOrDefaultAsync(ct),
             _ => null
         };
         return Ok(new { report, targetContent = content, actions });
@@ -154,8 +149,6 @@ public sealed class ReportsController(AppDbContext db, INotificationService noti
             "USER" => report.TargetId,
             "POST" => await db.Posts.Where(x => x.Id == report.TargetId).Select(x => (Guid?)x.AuthorId).SingleOrDefaultAsync(ct),
             "COMMENT" => await db.Comments.Where(x => x.Id == report.TargetId).Select(x => (Guid?)x.AuthorId).SingleOrDefaultAsync(ct),
-            "ROOM_MESSAGE" => await db.RoomMessages.Where(x => x.Id == report.TargetId).Select(x => (Guid?)x.SenderId).SingleOrDefaultAsync(ct),
-            "DIRECT_MESSAGE" => await db.DirectMessages.Where(x => x.Id == report.TargetId).Select(x => (Guid?)x.SenderId).SingleOrDefaultAsync(ct),
             _ => null
         };
         var changed = report.TargetType switch
@@ -164,15 +157,11 @@ public sealed class ReportsController(AppDbContext db, INotificationService noti
             "POST" when action == "RESTORE" => await db.Posts.Where(x => x.Id == report.TargetId && x.Status == "ACTIVE" && x.DeletedAt == null && x.QuarantinedAt != null).ExecuteUpdateAsync(s => s.SetProperty(x => x.QuarantinedAt, (DateTime?)null), ct),
             "COMMENT" when action == "QUARANTINE" => await db.Comments.Where(x => x.Id == report.TargetId && x.Status == "ACTIVE" && x.DeletedAt == null && x.QuarantinedAt == null).ExecuteUpdateAsync(s => s.SetProperty(x => x.QuarantinedAt, now), ct),
             "COMMENT" when action == "RESTORE" => await db.Comments.Where(x => x.Id == report.TargetId && x.Status == "ACTIVE" && x.DeletedAt == null && x.QuarantinedAt != null).ExecuteUpdateAsync(s => s.SetProperty(x => x.QuarantinedAt, (DateTime?)null), ct),
-            "ROOM_MESSAGE" when action == "QUARANTINE" => await db.RoomMessages.Where(x => x.Id == report.TargetId && x.DeletedAt == null && x.QuarantinedAt == null).ExecuteUpdateAsync(s => s.SetProperty(x => x.QuarantinedAt, now), ct),
-            "ROOM_MESSAGE" when action == "RESTORE" => await db.RoomMessages.Where(x => x.Id == report.TargetId && x.DeletedAt == null && x.QuarantinedAt != null).ExecuteUpdateAsync(s => s.SetProperty(x => x.QuarantinedAt, (DateTime?)null), ct),
             "USER" when action == "SUSPEND" => await db.Users.Where(x => x.Id == report.TargetId && x.IsActive && (x.SuspendedUntil == null || x.SuspendedUntil <= now)).ExecuteUpdateAsync(s => s.SetProperty(x => x.SuspendedUntil, (DateTime?)now.AddHours(request.DurationHours!.Value)), ct),
             "USER" when action == "REINSTATE" => await db.Users.Where(x => x.Id == report.TargetId && x.SuspendedUntil > now).ExecuteUpdateAsync(s => s.SetProperty(x => x.SuspendedUntil, (DateTime?)null), ct),
             "USER" when action == "WARN" => await db.Users.Where(x => x.Id == report.TargetId && x.IsActive).ExecuteUpdateAsync(s => s.SetProperty(x => x.UpdatedAt, now), ct),
             "POST" when action is "WARN" or "SUSPEND" => await SuspendOrWarnAuthor(affectedUserId, action, request.DurationHours, now, ct),
             "COMMENT" when action is "WARN" or "SUSPEND" => await SuspendOrWarnAuthor(affectedUserId, action, request.DurationHours, now, ct),
-            "ROOM_MESSAGE" when action is "WARN" or "SUSPEND" => await SuspendOrWarnAuthor(affectedUserId, action, request.DurationHours, now, ct),
-            "DIRECT_MESSAGE" when action is "WARN" or "SUSPEND" => await SuspendOrWarnAuthor(affectedUserId, action, request.DurationHours, now, ct),
             _ => 0
         };
         if (changed == 0) return BadRequest("Action is unsupported for this target or its state has changed.");
@@ -212,11 +201,6 @@ public sealed class ReportsController(AppDbContext db, INotificationService noti
             var postId = await db.Comments.Where(x => x.Id == id && x.AuthorId != UserId && x.Status == "ACTIVE" && x.DeletedAt == null && x.Post.Status == "ACTIVE" && x.Post.DeletedAt == null).Select(x => (Guid?)x.PostId).SingleOrDefaultAsync(ct);
             return postId.HasValue && await CanViewPost(postId.Value, ct);
         }
-        if (type == "ROOM_MESSAGE") return await db.RoomMessages.AnyAsync(x => x.Id == id && x.SenderId != UserId && x.DeletedAt == null
-            && (x.Room.Community.OwnerId == UserId || db.CommunityMembers.Any(m => m.CommunityId == x.Room.CommunityId && m.UserId == UserId && m.Status == "ACTIVE"))
-            && (x.Room.IsPublic || db.RoomMembers.Any(m => m.RoomId == x.RoomId && m.UserId == UserId)), ct);
-        if (type == "DIRECT_MESSAGE") return await db.DirectMessages.AnyAsync(x => x.Id == id && x.DeletedAt == null
-            && x.SenderId != UserId && db.ConversationMembers.Any(m => m.ConversationId == x.ConversationId && m.UserId == UserId), ct);
         return false;
     }
 

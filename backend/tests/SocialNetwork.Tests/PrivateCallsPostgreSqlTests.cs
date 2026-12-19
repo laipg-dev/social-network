@@ -149,7 +149,7 @@ public sealed class PrivateCallsPostgreSqlTests
     { public Guid UserId => id; public string? Email => null; public string? Username => null; public bool IsAuthenticated => true; }
     private sealed class StubNotifier : IRealtimeNotifier
     {
-        public Task SendToUserAsync(Guid userId, string eventName, object data, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<int> SendToUserAsync(Guid userId, string eventName, object data, CancellationToken cancellationToken = default, Guid? eventId = null) => Task.FromResult(0);
         public Task SendToUsersAsync(IEnumerable<Guid> userIds, string eventName, object data, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task SendToGroupAsync(string groupName, string eventName, object data, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }

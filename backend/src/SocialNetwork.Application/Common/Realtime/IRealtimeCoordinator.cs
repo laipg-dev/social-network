@@ -2,5 +2,7 @@ namespace SocialNetwork.Application.Common.Realtime;
 
 public interface IRealtimeCoordinator
 {
-    Task DeliverAsync(RealtimeDelivery delivery, CancellationToken cancellationToken = default);
+    Task<(int RecipientCount, int ConnectionCount)> DeliverAsync(
+        RealtimeDelivery delivery,
+        CancellationToken cancellationToken = default);
 }

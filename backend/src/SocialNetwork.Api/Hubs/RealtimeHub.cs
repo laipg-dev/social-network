@@ -9,19 +9,45 @@ using Microsoft.EntityFrameworkCore;
 namespace SocialNetwork.Api.Hubs;
 
 [Authorize]
-public sealed class RealtimeHub(ICurrentUser currentUser, IRealtimeConnectionRegistry connections, IRealtimeSubscriptionAuthorization authorization, AppDbContext db, IPresenceService presence) : Hub
+public sealed class RealtimeHub(
+    ICurrentUser currentUser,
+    IRealtimeConnectionRegistry connections,
+    IRealtimeSubscriptionAuthorization authorization,
+    AppDbContext db,
+    IPresenceService presence,
+    ILogger<RealtimeHub> logger) : Hub
 {
     public override async Task OnConnectedAsync()
     {
         var exp = Context.User?.FindFirst("exp")?.Value;
-        if (!currentUser.IsAuthenticated || !long.TryParse(exp, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
-            || seconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-            || !await IsAccountUsableAsync(Context.ConnectionAborted))
+        var connectionId = Context.ConnectionId;
+        var shortConnectionId = connectionId[..Math.Min(12, connectionId.Length)];
+        var rejectionReason = (string?)null;
+        long seconds = 0;
+        if (!currentUser.IsAuthenticated)
+            rejectionReason = "unauthenticated";
+        else if (!long.TryParse(exp, NumberStyles.None, CultureInfo.InvariantCulture, out seconds))
+            rejectionReason = "missing_or_invalid_expiration";
+        else if (seconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            rejectionReason = "expired_token";
+        else if (!await IsAccountUsableAsync(Context.ConnectionAborted))
+            rejectionReason = "account_unusable";
+
+        if (rejectionReason is not null)
         {
+            logger.LogWarning(
+                "Realtime connection rejected: ConnectionId {ConnectionId}, Reason {Reason}",
+                shortConnectionId, rejectionReason);
             Context.Abort();
             return;
         }
-        await presence.ConnectedAsync(currentUser.UserId, Context.ConnectionId, DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime, Context.ConnectionAborted);
+
+        var userId = currentUser.UserId;
+        var expiresAtUtc = DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
+        await presence.ConnectedAsync(userId, connectionId, expiresAtUtc, Context.ConnectionAborted);
+        logger.LogInformation(
+            "Realtime connection registered: UserId {UserId}, ConnectionId {ConnectionId}, ExpiresAtUtc {ExpiresAtUtc}",
+            userId, shortConnectionId, expiresAtUtc);
         await base.OnConnectedAsync();
     }
 
@@ -88,6 +114,18 @@ public sealed class RealtimeHub(ICurrentUser currentUser, IRealtimeConnectionReg
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
+        var connectionId = Context.ConnectionId;
+        var shortConnectionId = connectionId[..Math.Min(12, connectionId.Length)];
+        var userId = currentUser.IsAuthenticated ? currentUser.UserId : (Guid?)null;
+        if (exception is null)
+            logger.LogInformation(
+                "Realtime connection disconnected: UserId {UserId}, ConnectionId {ConnectionId}",
+                userId, shortConnectionId);
+        else
+            logger.LogWarning(
+                "Realtime connection disconnected with error: UserId {UserId}, ConnectionId {ConnectionId}, ExceptionType {ExceptionType}",
+                userId, shortConnectionId, exception.GetType().Name);
+
         if (currentUser.IsAuthenticated) await presence.DisconnectedAsync(currentUser.UserId, Context.ConnectionId);
         if (currentUser.IsAuthenticated && (await connections.GetConnectionsAsync(currentUser.UserId)).Count == 0)
         {
