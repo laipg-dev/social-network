@@ -28,8 +28,8 @@ export function useRoomAdminData(communityId: string, roomId: string, permission
   const refreshMembers = async () => { await Promise.all([client.invalidateQueries({ queryKey: [...roomKeys.detail(communityId, roomId), 'members'] }), refreshRooms()]) }
   const refreshOverrides = async () => { await Promise.all([client.invalidateQueries({ queryKey: [...roomKeys.detail(communityId, roomId), 'overrides'] }), refreshRooms()]) }
   return { roles, overrides, members,
-    create: useMutation({ mutationFn: (body: { name: string; description: string | null; type: string; isPublic: boolean }) => roomService.create(communityId, body), onSuccess: refreshRooms }),
-    update: useMutation({ mutationFn: ({ id, body }: { id: string; body: { name: string; description: string | null; type: string; isPublic: boolean; position: number } }) => roomService.update(communityId, id, body), onSuccess: refreshRooms }),
+    create: useMutation({ mutationFn: (body: { name: string; description: string | null; type: string; isPublic: boolean; isAiEnabled: boolean }) => roomService.create(communityId, body), onSuccess: refreshRooms }),
+    update: useMutation({ mutationFn: ({ id, body }: { id: string; body: { name: string; description: string | null; type: string; isPublic: boolean; isAiEnabled: boolean; position: number } }) => roomService.update(communityId, id, body), onSuccess: refreshRooms }),
     status: useMutation({ mutationFn: ({ id, status }: { id: string; status: string }) => roomService.updateStatus(communityId, id, status), onSuccess: refreshRooms }),
     remove: useMutation({ mutationFn: (id: string) => roomService.deleteRoom(communityId, id), onSuccess: async (_data, id) => { await refreshRooms(); await client.removeQueries({ queryKey: roomKeys.detail(communityId, id) }); await client.removeQueries({ queryKey: roomKeys.messages(id) }); await client.removeQueries({ queryKey: roomKeys.pins(id) }); await client.removeQueries({ queryKey: roomKeys.unread(id) }) } }),
     reorder: useMutation({ mutationFn: (items: { roomId: string; position: number }[]) => roomService.reorder(communityId, items), onSuccess: refreshRooms }),

@@ -15,6 +15,7 @@ public class UpdateRoomRequest
     public string Type { get; set; } = "TEXT";
 
     public bool IsPublic { get; set; } = true;
+    public bool IsAiEnabled { get; set; } = true;
 
     [Range(0, int.MaxValue, ErrorMessage = "Position must be greater than or equal to 0.")]
     public int Position { get; set; }

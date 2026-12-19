@@ -54,6 +54,32 @@ public sealed class SignalRRealtimeNotifier
                 cancellationToken);
     }
 
+    public async Task<int> SendToRoomAsync(
+        Guid roomId,
+        IEnumerable<Guid> recipientUserIds,
+        string eventName,
+        object data,
+        CancellationToken cancellationToken = default,
+        Guid? eventId = null)
+    {
+        var groupName = $"room:{roomId:N}";
+        var roomConnections = (await _connections.GetConnectionsForGroupAsync(groupName, cancellationToken)).ToHashSet(StringComparer.Ordinal);
+        if (roomConnections.Count == 0) return 0;
+
+        var connectionIds = new List<string>();
+        foreach (var recipientUserId in recipientUserIds.Distinct())
+        {
+            var recipientConnections = await _connections.GetConnectionsAsync(recipientUserId, cancellationToken);
+            connectionIds.AddRange(recipientConnections.Where(roomConnections.Contains));
+        }
+
+        connectionIds = connectionIds.Distinct(StringComparer.Ordinal).ToList();
+        if (connectionIds.Count == 0) return 0;
+
+        await _hubContext.Clients.Clients(connectionIds).SendAsync(eventName, data, cancellationToken);
+        return connectionIds.Count;
+    }
+
     private async Task<int> SendToConnectionsAsync(
         Guid userId,
         string eventName,

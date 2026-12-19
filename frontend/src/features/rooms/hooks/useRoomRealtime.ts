@@ -94,6 +94,7 @@ function readCreatedMessage(event: RoomEvent): RoomMessage | null {
     replyToMessageId,
     replyToContent,
     replyToSenderName,
+    isAiBot: payload?.isAiBot === true,
     replyToHasAttachments: payload?.replyToHasAttachments === true,
     createdAt,
     updatedAt: asString(payload?.updatedAt),
@@ -106,9 +107,10 @@ function readCreatedMessage(event: RoomEvent): RoomMessage | null {
 export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId: string | null) {
   const client = useQueryClient()
   const [status, setStatus] = useState<ConnectionStatus>('disconnected')
+  const [aiTyping, setAiTyping] = useState(false)
 
   useEffect(() => {
-    if (!enabled || !roomId) { setStatus('disconnected'); return }
+    if (!enabled || !roomId) { setStatus('disconnected'); setAiTyping(false); return }
     let active = true
     let subscribed = false
     let retryTimer: number | undefined
@@ -291,10 +293,12 @@ export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId:
         case 'ReactionUpdated': onReactionUpdated(raw); break
         case 'MessagePinned': case 'MessageUnpinned': onPinChanged(raw); break
         case 'RoomReadStateUpdated': onReadStateUpdated(raw); break
+        case 'AiTyping': setAiTyping(true); break
+        case 'AiFinished': setAiTyping(false); break
         default: break
       }
     }
-    const events = ['MessageCreated', 'MessageUpdated', 'MessageDeleted', 'ReactionUpdated', 'MessagePinned', 'MessageUnpinned', 'RoomReadStateUpdated']
+    const events = ['MessageCreated', 'MessageUpdated', 'MessageDeleted', 'ReactionUpdated', 'MessagePinned', 'MessageUnpinned', 'RoomReadStateUpdated', 'AiTyping', 'AiFinished']
     for (const name of events) connection.on(name, handleEvent)
     connection.on('AuthenticationRevoked', () => { void connection.stop() })
     const subscribe = async () => {
@@ -321,14 +325,14 @@ export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId:
       }, retryDelay)
       retryDelay = Math.min(retryDelay * 2, 30_000)
     }
-    connection.onreconnecting(() => { if (active) { subscribed = false; setStatus('reconnecting') } })
+    connection.onreconnecting(() => { if (active) { subscribed = false; setAiTyping(false); setStatus('reconnecting') } })
     connection.onreconnected(() => {
       if (!active) return
       setStatus('connected')
       void client.invalidateQueries({ queryKey: roomKeys.messages(roomId) })
       void subscribe()
     })
-    connection.onclose(() => { if (active) { subscribed = false; setStatus('disconnected'); scheduleRestart() } })
+    connection.onclose(() => { if (active) { subscribed = false; setAiTyping(false); setStatus('disconnected'); scheduleRestart() } })
     setStatus('connecting')
     void (async () => {
       try {
@@ -341,6 +345,7 @@ export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId:
     })()
     return () => {
       active = false
+      setAiTyping(false)
       if (retryTimer !== undefined) window.clearTimeout(retryTimer)
       for (const name of events) connection.off(name, handleEvent)
       if (subscribed && connection.state === HubConnectionState.Connected) void connection.invoke('UnsubscribeResource', 'ROOM', roomId).catch(() => undefined)
@@ -348,5 +353,5 @@ export function useRoomRealtime(roomId: string, enabled: boolean, currentUserId:
     }
   }, [client, currentUserId, enabled, roomId])
 
-  return status
+  return { status, aiTyping }
 }

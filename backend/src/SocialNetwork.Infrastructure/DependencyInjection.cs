@@ -13,6 +13,8 @@ using SocialNetwork.Application.Common.Realtime;
 using SocialNetwork.Infrastructure.Realtime;
 using SocialNetwork.Application.Notifications;
 using SocialNetwork.Infrastructure.Notifications;
+using SocialNetwork.Application.Content.Messaging.RoomMessages;
+using SocialNetwork.Infrastructure.Messaging.Ai;
 
 namespace SocialNetwork.Infrastructure;
 
@@ -80,6 +82,15 @@ public static class DependencyInjection
         services.AddScoped<IRealtimeCoordinator, RealtimeCoordinator>();
         services.AddScoped<IRealtimeEventPublisher, RealtimeEventPublisher>();
         services.AddHostedService<RealtimeOutboxDispatcher>();
+        services.AddSingleton<AiSecretaryQueue>();
+        services.AddSingleton<IAiSecretaryQueue>(sp => sp.GetRequiredService<AiSecretaryQueue>());
+        services.AddScoped<IAiSecretaryService, GeminiAiSecretaryService>();
+        services.AddHttpClient("Gemini", client =>
+        {
+            client.BaseAddress = new Uri("https://generativelanguage.googleapis.com");
+            client.Timeout = TimeSpan.FromSeconds(20);
+        });
+        services.AddHostedService<AiSecretaryWorker>();
         return services;
     }
 }

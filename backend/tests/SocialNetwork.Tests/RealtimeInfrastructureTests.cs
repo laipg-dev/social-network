@@ -130,6 +130,7 @@ public sealed class RealtimeInfrastructureTests
 
         Assert.Equal(1, deliveryResult.RecipientCount);
         Assert.Equal(0, deliveryResult.ConnectionCount);
+        Assert.Contains(resolver.Users.Single(), notifier.RoomRecipients);
     }
 
     [Fact]
@@ -224,6 +225,7 @@ public sealed class RealtimeInfrastructureTests
     private sealed class RecordingNotifier : IRealtimeNotifier
     {
         public List<Guid> Users { get; } = [];
+        public List<Guid> RoomRecipients { get; } = [];
         public List<Guid?> EventIds { get; } = [];
         public int ConnectionsPerSend { get; init; } = 1;
         public Task<int> SendToUserAsync(Guid userId, string eventName, object data, CancellationToken cancellationToken = default, Guid? eventId = null)
@@ -234,5 +236,12 @@ public sealed class RealtimeInfrastructureTests
         }
         public Task SendToUsersAsync(IEnumerable<Guid> userIds, string eventName, object data, CancellationToken cancellationToken = default) { Users.AddRange(userIds); return Task.CompletedTask; }
         public Task SendToGroupAsync(string groupName, string eventName, object data, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<int> SendToRoomAsync(Guid roomId, IEnumerable<Guid> recipientUserIds, string eventName, object data, CancellationToken cancellationToken = default, Guid? eventId = null)
+        {
+            var recipients = recipientUserIds.ToArray();
+            RoomRecipients.AddRange(recipients);
+            EventIds.Add(eventId);
+            return Task.FromResult(recipients.Length == 0 ? 0 : ConnectionsPerSend);
+        }
     }
 }

@@ -152,6 +152,7 @@ public sealed class PrivateCallsPostgreSqlTests
         public Task<int> SendToUserAsync(Guid userId, string eventName, object data, CancellationToken cancellationToken = default, Guid? eventId = null) => Task.FromResult(0);
         public Task SendToUsersAsync(IEnumerable<Guid> userIds, string eventName, object data, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task SendToGroupAsync(string groupName, string eventName, object data, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<int> SendToRoomAsync(Guid roomId, IEnumerable<Guid> recipientUserIds, string eventName, object data, CancellationToken cancellationToken = default, Guid? eventId = null) => Task.FromResult(0);
     }
     private sealed class StubLiveKit : ILiveKitProvider
     {

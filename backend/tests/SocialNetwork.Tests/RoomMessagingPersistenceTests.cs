@@ -17,6 +17,28 @@ namespace SocialNetwork.Tests;
 
 public sealed class RoomMessagingPersistenceTests
 {
+    [Theory]
+    [InlineData("@AI Tóm tắt", "Tóm tắt")]
+    [InlineData("@ai Nhóm đã thống nhất gì?", "Nhóm đã thống nhất gì?")]
+    [InlineData("xin chào", "")]
+    [InlineData("@AImiss", "")]
+    [InlineData("test@ai.com", "")]
+    [InlineData("@@AI question", "")]
+    [InlineData("@AI, tóm tắt", "")]
+    public void AiMentionParsingIsCaseInsensitiveAndRequiresBoundary(string content, string expected)
+    {
+        var found = AiMention.TryExtract(content, out var question);
+        Assert.Equal(!string.IsNullOrEmpty(expected), found);
+        Assert.Equal(expected, question);
+    }
+
+    [Fact]
+    public void AiFieldsHaveSafeDefaults()
+    {
+        Assert.True(new Room().IsAiEnabled);
+        Assert.False(new RoomMessage().IsAiBot);
+    }
+
     [Fact]
     public async Task OneReactionPerUserAndMessageIsEnforcedByCompositeKey()
     {

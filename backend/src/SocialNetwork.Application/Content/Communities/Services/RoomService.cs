@@ -157,6 +157,7 @@ public class RoomService : IRoomService
             Type = type,
             Position = position,
             IsPublic = request.IsPublic,
+            IsAiEnabled = request.IsAiEnabled,
             Status = RoomStatus.Active
         };
 
@@ -219,6 +220,7 @@ public class RoomService : IRoomService
         room.Description = NormalizeOptional(request.Description);
         room.Type = type;
         room.IsPublic = request.IsPublic;
+        room.IsAiEnabled = request.IsAiEnabled;
         room.Position = request.Position;
         room.UpdatedAt = DateTime.UtcNow;
 
@@ -476,6 +478,7 @@ public class RoomService : IRoomService
             Type = room.Type,
             Position = room.Position,
             IsPublic = room.IsPublic,
+            IsAiEnabled = room.IsAiEnabled,
             Status = room.Status,
             MemberCount = memberCount,
             IsRoomMember = access.IsRoomMember,

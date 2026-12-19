@@ -7,8 +7,14 @@ public sealed class AppDbContextFactory : IDesignTimeDbContextFactory<AppDbConte
 {
     public AppDbContext CreateDbContext(string[] args)
     {
-        var connection = Environment.GetEnvironmentVariable("SOCIALNETWORK_DESIGN_CONNECTION")
-            ?? "Host=localhost;Database=social_network;Username=postgres;Password=postgres";
+        var connection = Environment.GetEnvironmentVariable(
+    "ConnectionStrings__DefaultConnection");
+
+        if (string.IsNullOrWhiteSpace(connection))
+        {
+            throw new InvalidOperationException(
+                "ConnectionStrings__DefaultConnection is not configured.");
+        }
         var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connection).Options;
         return new AppDbContext(options);
     }

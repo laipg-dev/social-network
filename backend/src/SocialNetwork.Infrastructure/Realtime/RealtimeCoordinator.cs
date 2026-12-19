@@ -17,6 +17,12 @@ public sealed class RealtimeCoordinator(IRealtimeNotifier notifier, IRealtimeSub
         var requested = (delivery.RecipientUserIds.Count == 0 ? authorized : authorized.Intersect(delivery.RecipientUserIds)).Distinct().ToArray();
         var body = new { delivery.Event, eventId = delivery.Event.EventId };
         var connectionCount = 0;
+        if (scopeType == "ROOM" && Guid.TryParse(delivery.Event.ScopeId, out var roomId))
+        {
+            connectionCount = await notifier.SendToRoomAsync(
+                roomId, requested, delivery.Event.EventType, body, cancellationToken, delivery.Event.EventId);
+            return (requested.Length, connectionCount);
+        }
         foreach (var userId in requested)
             connectionCount += await notifier.SendToUserAsync(
                 userId, delivery.Event.EventType, body, cancellationToken, delivery.Event.EventId);

@@ -215,6 +215,11 @@ namespace SocialNetwork.Infrastructure.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
+                    b.Property<bool>("IsAiEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
                     b.Property<bool>("IsPublic")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
@@ -1036,30 +1041,6 @@ namespace SocialNetwork.Infrastructure.Migrations
                         });
                 });
 
-            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.VoiceSession", b =>
-                {
-                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
-                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
-                    b.Property<string>("DeviceInstanceId").IsRequired().HasMaxLength(100).HasColumnType("character varying(100)");
-                    b.Property<DateTime>("LastHeartbeatAt").HasColumnType("timestamp with time zone");
-                    b.Property<DateTime>("LeaseExpiresAt").HasColumnType("timestamp with time zone");
-                    b.Property<string>("LiveKitRoomName").IsRequired().HasMaxLength(100).HasColumnType("character varying(100)");
-                    b.Property<bool>("MicrophoneDesired").HasColumnType("boolean");
-                    b.Property<bool>("MicrophoneEffective").HasColumnType("boolean");
-                    b.Property<string>("ParticipantIdentity").IsRequired().HasMaxLength(150).HasColumnType("character varying(150)");
-                    b.Property<Guid>("ResourceId").HasColumnType("uuid");
-                    b.Property<string>("SessionType").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
-                    b.Property<string>("Status").IsRequired().HasMaxLength(20).HasColumnType("character varying(20)");
-                    b.Property<DateTime>("UpdatedAt").HasColumnType("timestamp with time zone");
-                    b.Property<Guid>("UserId").HasColumnType("uuid");
-                    b.Property<long>("Version").HasColumnType("bigint");
-                    b.HasKey("Id");
-                    b.HasIndex("ParticipantIdentity").IsUnique();
-                    b.HasIndex("UserId", "DeviceInstanceId", "ResourceId").IsUnique();
-                    b.HasIndex("UserId", "Status", "LeaseExpiresAt");
-                    b.ToTable("VoiceSessions");
-                });
-
             modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.RoomMessage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1075,6 +1056,11 @@ namespace SocialNetwork.Infrastructure.Migrations
 
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsAiBot")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
 
                     b.Property<DateTime?>("QuarantinedAt")
                         .HasColumnType("timestamp with time zone");
@@ -1223,6 +1209,77 @@ namespace SocialNetwork.Infrastructure.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("RoomReadStates");
+                });
+
+            modelBuilder.Entity("SocialNetwork.Domain.Messaging.Entities.VoiceSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeviceInstanceId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("LastHeartbeatAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("LeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LiveKitRoomName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<bool>("MicrophoneDesired")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("MicrophoneEffective")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ParticipantIdentity")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<Guid>("ResourceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SessionType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("Version")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ParticipantIdentity")
+                        .IsUnique();
+
+                    b.HasIndex("UserId", "DeviceInstanceId", "ResourceId")
+                        .IsUnique();
+
+                    b.HasIndex("UserId", "Status", "LeaseExpiresAt");
+
+                    b.ToTable("VoiceSessions");
                 });
 
             modelBuilder.Entity("SocialNetwork.Domain.Moderation.Entities.CommunityBan", b =>

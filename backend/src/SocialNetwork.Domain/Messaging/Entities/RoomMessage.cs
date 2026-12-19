@@ -18,6 +18,7 @@ public class RoomMessage
     public DateTime? UpdatedAt { get; set; }
     public DateTime? DeletedAt { get; set; }
     public DateTime? QuarantinedAt { get; set; }
+    public bool IsAiBot { get; set; }
 
     public Room Room { get; set; } = null!;
     public User Sender { get; set; } = null!;

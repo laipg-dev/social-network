@@ -20,4 +20,12 @@ public interface IRealtimeNotifier
         string eventName,
         object data,
         CancellationToken cancellationToken = default);
+
+    Task<int> SendToRoomAsync(
+        Guid roomId,
+        IEnumerable<Guid> recipientUserIds,
+        string eventName,
+        object data,
+        CancellationToken cancellationToken = default,
+        Guid? eventId = null);
 }

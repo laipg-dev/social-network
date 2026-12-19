@@ -7,7 +7,7 @@ public sealed record RoomMessageImage(Stream Content, string FileName);
 public sealed record RoomMessageItem(Guid Id, Guid RoomId, Guid SenderId, string? Content, Guid? ReplyToMessageId,
     DateTime CreatedAt, DateTime? UpdatedAt, IReadOnlyDictionary<string, int> Reactions, IReadOnlyList<Guid> AttachmentIds,
     string? MyReaction = null, string? ReplyToContent = null, string? SenderName = null,
-    string? ReplyToSenderName = null, bool ReplyToHasAttachments = false);
+    string? ReplyToSenderName = null, bool ReplyToHasAttachments = false, bool IsAiBot = false);
 public sealed record RoomMessagePage(IReadOnlyList<RoomMessageItem> Items, string? NextCursor);
 public sealed record RoomMessageSearchPage(IReadOnlyList<RoomMessageItem> Items, string? NextCursor);
 

@@ -17,6 +17,8 @@ public class Room
 
     public bool IsPublic { get; set; } = true;
 
+    public bool IsAiEnabled { get; set; } = true;
+
     public string Status { get; set; } = RoomStatus.Active;
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

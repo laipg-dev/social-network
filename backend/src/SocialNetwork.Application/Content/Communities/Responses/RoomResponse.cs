@@ -15,6 +15,7 @@ public class RoomResponse
     public int Position { get; set; }
 
     public bool IsPublic { get; set; }
+    public bool IsAiEnabled { get; set; }
 
     public string Status { get; set; } = "ACTIVE";
 

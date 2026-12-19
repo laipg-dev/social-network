@@ -9,14 +9,14 @@ using SocialNetwork.Application.Common.Storage;
 using SocialNetwork.Application.Content.Communities;
 using SocialNetwork.Application.Content.Communities.Authorization;
 using SocialNetwork.Application.Content.Communities.Interfaces;
-using SocialNetwork.Application.Content.Messaging.RoomMessages;
 using SocialNetwork.Domain.Communities.Enums;
 using SocialNetwork.Domain.Messaging.Entities;
 using SocialNetwork.Infrastructure.Persistence;
+using SocialNetwork.Application.Content.Messaging.RoomMessages;
 
 namespace SocialNetwork.Infrastructure.Messaging;
 
-public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization auth, IRealtimeEventPublisher realtime, IStorageService storage, ILogger<RoomMessageService>? logger = null) : IRoomMessageService
+public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization auth, IRealtimeEventPublisher realtime, IStorageService storage, ILogger<RoomMessageService>? logger = null, IAiSecretaryQueue? aiQueue = null) : IRoomMessageService
 {
     private const int MaxImageBytes = 10 * 1024 * 1024;
     public async Task<RoomMessageItem> CreateAsync(Guid userId, Guid roomId, CreateRoomMessageRequest request, IReadOnlyList<RoomMessageImage>? images, CancellationToken ct)
@@ -129,6 +129,20 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
             timing.Stop();
 
             timing.Complete();
+            if (!message.IsAiBot && aiQueue is not null && !string.IsNullOrWhiteSpace(content))
+            {
+                if (AiMention.TryExtract(content, out var question))
+                {
+                    if (!aiQueue.TryEnqueue(new AiSecretaryRequest(roomId, userId, message.Id, question)))
+                    {
+                        logger?.LogWarning("AI secretary queue is full; request from user {UserId} for room {RoomId} was rejected", userId, roomId);
+                        await realtime.PublishTransientAsync(new RealtimeDelivery(
+                            new RealtimeEvent(Guid.NewGuid(), "AiFinished", 1, DateTime.UtcNow, null, "ROOM", roomId.ToString(),
+                                new Dictionary<string, object?> { ["roomId"] = roomId, ["requestingUserId"] = userId, ["isTyping"] = false, ["error"] = true }),
+                            recipients, false), ct);
+                    }
+                }
+            }
             return await MapAsync(message, userId, ct);
         }
         catch
@@ -203,6 +217,7 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
         if (string.IsNullOrEmpty(content) || content.Length > 5000) throw new ValidationException(new Dictionary<string, string[]> { ["content"] = ["Message content must contain 1 to 5000 characters."] });
         var initial = await VisibleMessages().AsNoTracking().SingleOrDefaultAsync(x => x.Id == messageId, ct)
             ?? throw new NotFoundException("Message", messageId);
+        if (initial.IsAiBot) throw new ForbiddenException("AI messages cannot be edited.");
         await auth.RequireRoomPermissionAsync(initial.RoomId, userId, CommunityPermissions.MessageSend, ct);
         if (initial.SenderId != userId && await IsBlockedPairAsync(userId, initial.SenderId, ct)) throw new ForbiddenException("Direct interactions with this member are unavailable.");
         if (initial.SenderId != userId) throw new ForbiddenException("Only the message author can edit the message.");
@@ -246,6 +261,7 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
     {
         var initial = await VisibleMessages().AsNoTracking().SingleOrDefaultAsync(x => x.Id == messageId, ct)
             ?? throw new NotFoundException("Message", messageId);
+        if (initial.IsAiBot) throw new ForbiddenException("AI messages cannot be deleted.");
         var initialAccess = await auth.GetRoomAccessAsync(initial.RoomId, userId, ct);
         if (!initialAccess.CanView) throw new NotFoundException("Message", messageId);
         if (!CommunityPermissionRules.CanDeleteMessage(initialAccess.Permissions, initial.SenderId == userId)) throw new ForbiddenException("You cannot delete this message.");
@@ -636,6 +652,7 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
                 ["id"] = message.Id,
                 ["actorId"] = message.SenderId,
                 ["senderName"] = senderName,
+                ["isAiBot"] = message.IsAiBot,
                 ["content"] = message.Content,
                 ["replyToMessageId"] = message.ReplyToMessageId,
                 ["replyToContent"] = replyToContent,
@@ -682,12 +699,13 @@ public sealed class RoomMessageService(AppDbContext db, ICommunityAuthorization 
                 attachmentRows.Where(x => x.RoomMessageId == message.Id).Select(x => x.Id).ToArray(),
                 messageReactions.SingleOrDefault(x => x.ViewerCount > 0)?.Type,
                 message.ReplyToMessageId is Guid replyId ? replyContents.GetValueOrDefault(replyId).Content : null,
-                senderNames.GetValueOrDefault(message.SenderId),
+                message.IsAiBot ? "AI Thư ký" : senderNames.GetValueOrDefault(message.SenderId),
                 message.ReplyToMessageId is Guid replySenderId
                     ? senderNames.GetValueOrDefault(replyContents.GetValueOrDefault(replySenderId).SenderId)
                     : null,
                 message.ReplyToMessageId is Guid attachmentReplyId
-                    && replyContents.GetValueOrDefault(attachmentReplyId).HasAttachments);
+                    && replyContents.GetValueOrDefault(attachmentReplyId).HasAttachments,
+                message.IsAiBot);
         }).ToArray();
     }
     private async Task<string> GetUserNameAsync(Guid userId, CancellationToken ct) =>
